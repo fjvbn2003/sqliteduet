@@ -1,0 +1,27 @@
+{
+  "guests": 2,
+  "source_sha256": "57935984ea8e802607b0f3322f31802668fcb0c33097e452108fe658371622e1",
+  "observed_at": "2026-12-14T17:31:48+00:00",
+  "single_writer": "a",
+  "sqlite": "3.34.1",
+  "check": {
+    "healthy": true,
+    "metrics": {
+      "age_seconds": 3,
+      "snapshot_bytes": 6926336
+    },
+    "nodes": {
+      "receipt": true,
+      "snapshot": true
+    },
+    "reasons": [],
+    "schema": 1,
+    "tool": "sqliteduet"
+  },
+  "restored_prefix": 1525,
+  "existing_target_refused": true,
+  "truncated_image_refused": true,
+  "sha256_and_hmac_verified": true,
+  "trigger_count_matches": true,
+  "live_rows_at_stop": 1774
+}

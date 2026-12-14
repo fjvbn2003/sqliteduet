@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""Take a live SQLite snapshot. Verify it on the second node before restoration."""
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import signal
+import sqlite3
+import stat
+import sys
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path
+
+VERSION = "0.1.0"
+HEADER = 16 * 1024
+CHUNK = 1024 * 1024
+LIMIT = 64 * 1024**3
+FIELDS = {"schema", "pair", "started_at", "sha256", "bytes", "application_id", "user_version"}
+DIGEST = re.compile("[a-f0-9]{64}")
+SIDECARS = ("-wal", "-shm", "-journal")
+
+
+class Refused(Exception):
+    """Safe diagnostic without SQL, paths, content, or credentials."""
+
+
+class Expired(Refused):
+    pass
+
+
+def expire(*_):
+    raise Expired("operation deadline exceeded")
+
+
+def canonical(obj):
+    return json.dumps(obj, separators=(",", ":"), sort_keys=True, allow_nan=False).encode("ascii")
+
+
+def unique(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise Refused("duplicate field in receipt")
+    return obj
+
+
+def receipt(path):
+    return Path(str(path) + ".duet.json")
+
+
+def regular(path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise Refused("expected a regular file, without a symlink")
+
+
+def reader(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise Refused("refusing to read a non-regular file")
+    return os.fdopen(fd, "rb")
+
+
+def secret(path):
+    if path is None:
+        return None
+    with reader(path) as fp:
+        info = os.fstat(fp.fileno())
+        if info.st_mode & 0o077 or info.st_uid != os.geteuid():
+            raise Refused("the authentication key must be owned and readable only by this account")
+        key = fp.read(4097)
+        if not 32 <= len(key) <= 4096:
+            raise Refused("choose a key with 32 to 4096 bytes of secret material")
+        return key
+
+
+def sign(record, key):
+    return hmac.new(key, b"sqliteduet-v1\x00" + canonical(record), "sha256").hexdigest()
+
+
+def parse_receipt(raw, args, key):
+    if not raw or len(raw) > HEADER:
+        raise Refused("receipt is absent or exceeds 16 KiB")
+    try:
+        record = json.loads(raw.decode("ascii"), object_pairs_hook=unique)
+    except (RecursionError, ValueError) as exc:
+        raise Refused("malformed receipt") from exc
+    required = FIELDS | ({"hmac_sha256"} if key else set())
+    if not isinstance(record, dict) or set(record) != required:
+        raise Refused("unexpected receipt fields or authentication mode")
+    if key:
+        mac = record["hmac_sha256"]
+        payload = {k: record[k] for k in FIELDS}
+        if (
+            not isinstance(mac, str)
+            or not DIGEST.fullmatch(mac)
+            or not hmac.compare_digest(mac, sign(payload, key))
+        ):
+            raise Refused("receipt authentication failed")
+    if (
+        record["pair"] != args.pair
+        or record["schema"] != 1
+        or any(
+            type(record[k]) is not int
+            for k in ("schema", "started_at", "bytes", "user_version", "application_id")
+        )
+        or not isinstance(record["sha256"], str)
+        or not DIGEST.fullmatch(record["sha256"])
+        or not 0 < record["started_at"] < 2**53
+        or not 512 <= record["bytes"] <= args.max_bytes
+        or any(not -(2**31) <= record[k] < 2**31 for k in ("user_version", "application_id"))
+    ):
+        raise Refused("receipt identity, size or format is invalid")
+    expected = getattr(args, "expect_sha256", None)
+    if expected and not hmac.compare_digest(record["sha256"], expected):
+        raise Refused("reviewed digest differs from the receipt")
+    return record
+
+
+def check_sidecars(path):
+    if any(os.path.lexists(str(path) + suffix) for suffix in SIDECARS):
+        raise Refused("database sidecars exist, isolate a clean copy before continuing")
+
+
+def unused(path, *, with_receipt=True):
+    check_sidecars(path)
+    if os.path.lexists(path) or (with_receipt and os.path.lexists(receipt(path))):
+        raise Refused("destination already exists, choose a fresh name")
+    if not path.parent.is_dir():
+        raise Refused("destination directory must already exist")
+
+
+def syncdir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish(stage, out, record=None):
+    """Publish the receipt last. A crash can leave a complete, unconfirmed database."""
+    unused(out)
+    with stage.open("rb") as image:
+        os.fchmod(image.fileno(), 0o600)
+        os.fsync(image.fileno())
+    if record is not None:
+        header = stage.parent / "receipt"
+        with header.open("xb") as f:
+            f.write(canonical(record) + b"\n")
+            f.flush()
+            os.fsync(f.fileno())
+    os.link(stage, out)
+    syncdir(out.parent)
+    if record is not None:
+        os.link(header, receipt(out))
+        syncdir(out.parent)
+
+
+def connection(path, static=False):
+    regular(path)
+    suffix = "?mode=ro" + ("&immutable=1" if static else "")
+    db = sqlite3.connect(path.absolute().as_uri() + suffix, uri=True, timeout=0.25)
+    db.execute("PRAGMA trusted_schema=OFF")
+    db.execute("PRAGMA query_only=ON")
+    return db
+
+
+def inspect(path, deadline):
+    """A checksum cannot detect a structurally broken SQLite database."""
+    check_sidecars(path)
+    with closing(connection(path, static=True)) as db:
+        db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
+        if db.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",):
+            raise Refused("SQLite integrity check failed")
+        if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise Refused("foreign key check failed")
+        return {
+            field: db.execute("PRAGMA " + field).fetchone()[0]
+            for field in ("application_id", "user_version")
+        }
+
+
+def transfer(fp, length, output=None):
+    """Hash exactly the declared bytes, rejecting both a short copy and appended data."""
+    digest = hashlib.sha256()
+    remaining = length
+    while remaining:
+        chunk = fp.read(min(remaining, CHUNK))
+        if not chunk:
+            raise Refused("snapshot is truncated")
+        remaining -= len(chunk)
+        digest.update(chunk)
+        if output is not None:
+            output.write(chunk)
+    if fp.read(1):
+        raise Refused("unexpected data after snapshot")
+    return digest.hexdigest()
+
+
+def snapshot(args, stage, key):
+    start = int(time.time())
+    with closing(connection(args.source)) as src, closing(sqlite3.connect(stage)) as dst:
+        page_size = src.execute("PRAGMA page_size").fetchone()[0]
+        pages = src.execute("PRAGMA page_count").fetchone()[0]
+        if not pages or pages * page_size > args.max_bytes:
+            raise Refused("source is empty or larger than the configured byte limit")
+
+        def progress(status, remaining, total):
+            if total * page_size > args.max_bytes:
+                raise Refused("source exceeded the configured byte limit during backup")
+            if time.monotonic() > args.deadline:
+                expire()
+
+        src.backup(dst, pages=128, progress=progress, sleep=0.05)
+        # Publish one complete database even when the live writer uses WAL.
+        if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
+            raise Refused("snapshot still requires a journal")
+    # Apple SQLite can leave a WAL index after switching the staged copy
+    # to DELETE. This process created the directory and closed its only handle.
+    # Never remove any file beside the live database or a supplied archive.
+    index = Path(str(stage) + "-shm")
+    if index.exists() and not any(os.path.lexists(str(stage) + side) for side in ("-wal", "-journal")):
+        with reader(stage) as f:
+            if f.read(20)[18:20] == bytes((1, 1)):
+                index.unlink()
+    length = stage.stat().st_size
+    if length > args.max_bytes:
+        raise Refused("snapshot exceeds byte limit")
+    meta = inspect(stage, args.deadline)
+    with reader(stage) as f:
+        sha = transfer(f, length)
+    obj = {"schema": 1, "pair": args.pair, "started_at": start, "bytes": length, "sha256": sha, **meta}
+    if key:
+        obj["hmac_sha256"] = sign(obj, key)
+    return obj
+
+
+def load_record(args, key):
+    with reader(receipt(args.file)) as f:
+        return parse_receipt(f.read(HEADER + 1), args, key)
+
+
+def verify_payload(file, record, deadline, stage=None, stream=None):
+    check_sidecars(file)
+    if stream is not None:
+        with stage.open("xb") as output:
+            sha = transfer(stream, record["bytes"], output)
+    else:
+        with reader(file) as source:
+            if stage is None:
+                sha = transfer(source, record["bytes"])
+            else:
+                with stage.open("xb") as output:
+                    sha = transfer(source, record["bytes"], output)
+    if not hmac.compare_digest(sha, record["sha256"]):
+        raise Refused("snapshot SHA-256 does not match the receipt")
+    metadata = inspect(stage or file, deadline)
+    if any(record[k] != v for k, v in metadata.items()):
+        raise Refused("snapshot metadata differs from the receipt")
+
+
+def perform(args):
+    key = secret(args.key_file)
+    if args.cmd == "verify":
+        obj = load_record(args, key)
+        verify_payload(args.file, obj, args.deadline)
+        return obj
+    stream = args.cmd == "snapshot" and str(args.out) == "-"
+    if not stream:
+        if str(args.out) == "-":
+            raise Refused("choose a fresh local path for this operation")
+        unused(args.out)
+    with tempfile.TemporaryDirectory(
+        dir=None if stream else args.out.parent, prefix=".sqliteduet-"
+    ) as work:
+        stage = Path(work) / "image"
+        if args.cmd == "snapshot":
+            obj = snapshot(args, stage, key)
+            if stream:
+                sys.stdout.buffer.write(canonical(obj) + b"\n")
+                with reader(stage) as src:
+                    transfer(src, obj["bytes"], sys.stdout.buffer)
+                sys.stdout.buffer.flush()
+                return None
+        elif args.cmd == "receive":
+            header = sys.stdin.buffer.readline(HEADER + 1)
+            if not header.endswith(b"\n"):
+                raise Refused("missing stream header")
+            obj = parse_receipt(header, args, key)
+            verify_payload(stage, obj, args.deadline, stage, sys.stdin.buffer)
+        else:
+            obj = load_record(args, key)
+            verify_payload(args.file, obj, args.deadline, stage)
+        publish(stage, args.out, None if args.cmd == "restore" else obj)
+        return obj
+
+
+def health(args):
+    nodes = {"receipt": False, "snapshot": False}
+    metrics = {}
+    reasons = []
+    try:
+        record = load_record(args, secret(args.key_file))
+        nodes["receipt"] = True
+        age = int(time.time()) - record["started_at"]
+        metrics["age_seconds"] = max(0, age)
+        if age < -60:
+            reasons.append("clock_skew")
+        if age > args.max_age_seconds:
+            reasons.append("snapshot_stale")
+        verify_payload(args.file, record, args.deadline)
+        nodes["snapshot"] = True
+        metrics["snapshot_bytes"] = record["bytes"]
+    except Expired:
+        reasons.append("deadline_exceeded")
+    except (OSError, sqlite3.Error, Refused, ValueError):
+        reasons.append("snapshot_invalid" if nodes["receipt"] else "receipt_invalid")
+    result = dict(
+        schema=1, tool="sqliteduet", healthy=not reasons, nodes=nodes, reasons=reasons, metrics=metrics
+    )
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    elif args.prometheus:
+        print("sqliteduet_healthy", int(not reasons))
+        for part, ok in nodes.items():
+            print('sqliteduet_component_ok{component="%s"} %d' % (part, ok))
+        for reason in reasons:
+            print('sqliteduet_fault{reason="%s"} 1' % reason)
+        for name, value in metrics.items():
+            print("sqliteduet_" + name, value)
+    else:
+        print(
+            "DEGRADED " + ", ".join(reasons)
+            if reasons
+            else "HEALTHY snapshot age %d s" % metrics["age_seconds"]
+        )
+    return int(bool(reasons))
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version="%(prog)s " + VERSION)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name, helptext in [
+        ("snapshot", "copy a live SQLite database using its online backup API"),
+        ("receive", "verify a snapshot stream from stdin and save it"),
+        ("check", "check the standby receipt, age and database"),
+        ("verify", "authenticate and validate a stored snapshot"),
+        ("restore", "restore reviewed bytes to a new offline path"),
+    ]:
+        c = sub.add_parser(name, help=helptext, description=helptext)
+        if name == "snapshot":
+            c.add_argument("source", type=Path)
+        elif name != "receive":
+            c.add_argument("file", type=Path, help="snapshot beside its .duet.json receipt")
+        c.add_argument("--pair", required=True, help="pair name shared by these two hosts")
+        c.add_argument("--key-file", type=Path, help="owner-only 32 to 4096 byte HMAC key")
+        c.add_argument(
+            "--timeout", type=int, default=300, help="operation budget in seconds, default 300"
+        )
+        c.add_argument("--max-bytes", type=int, default=LIMIT, help="snapshot byte limit, default 64 GiB")
+        if name in ("snapshot", "receive", "restore"):
+            c.add_argument(
+                "--out", type=Path, required=True, help="fresh file path, or - to stream a new snapshot"
+            )
+        if name in ("restore", "verify"):
+            c.add_argument(
+                "--expect-sha256", required=name == "restore", help="independently reviewed digest"
+            )
+        if name == "check":
+            c.add_argument(
+                "--max-age-seconds", type=int, default=86400, help="age limit since snapshot start"
+            )
+            formats = c.add_mutually_exclusive_group()
+            formats.add_argument("--json", action="store_true")
+            formats.add_argument("--prometheus", action="store_true")
+    args = p.parse_args()
+    if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", args.pair):
+        p.error("use a short alphanumeric pair name, optionally including . _ -")
+    if (
+        not 1 <= args.timeout <= 86400
+        or not 1 <= args.max_bytes < 2**63
+        or not 1 <= getattr(args, "max_age_seconds", 1) < 2**53
+    ):
+        p.error("choose positive bounds and a timeout of at most one day")
+    if getattr(args, "expect_sha256", None) is not None and not DIGEST.fullmatch(args.expect_sha256):
+        p.error("expected SHA-256 must contain 64 lowercase hex characters")
+    args.deadline = time.monotonic() + args.timeout
+    signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, args.timeout)
+    try:
+        if args.cmd == "check":
+            return health(args)
+        result = perform(args)
+        if result:
+            print(json.dumps(result, sort_keys=True))
+        return 0
+    except Refused as exc:
+        print("sqliteduet:", exc, file=sys.stderr)
+    except (OSError, sqlite3.Error, ValueError):
+        print(
+            "sqliteduet: unable to complete operation, check storage, credentials and database health",
+            file=sys.stderr,
+        )
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

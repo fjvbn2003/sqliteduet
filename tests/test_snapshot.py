@@ -1,0 +1,237 @@
+"""Black-box safety tests using real, private SQLite files."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+CLI = Path(__file__).resolve().parents[1] / "bin" / "sqliteduet"
+PAIR = "inventory"
+
+
+class Snapshot(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.root = Path(td.name)
+        self.source = self.root / "active ? #.db"
+        self.out = self.root / "B.sqlite"
+        self.dest = self.root / "recovered.db"
+        self.receipt = self.root / "B.sqlite.duet.json"
+        self.db = sqlite3.connect(self.source)
+        self.addCleanup(self.db.close)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA application_id=456")
+        self.db.execute("PRAGMA user_version=7")
+        self.db.execute("CREATE TABLE ledger(id INTEGER PRIMARY KEY, name TEXT)")
+        self.db.execute("INSERT INTO ledger VALUES(1, 'committed')")
+        self.db.commit()
+
+    def cmd(self, *args, pair=PAIR, rc=0, data=b"", timeout=8):
+        call = subprocess.run(
+            [str(CLI), *map(str, args), "--pair", pair], input=data, capture_output=True, timeout=timeout
+        )
+        self.assertEqual(call.returncode, rc, call.stderr[:500])
+        self.assertNotIn(b"Traceback", call.stderr)
+        self.assertNotIn(b"committed", call.stderr)
+        return call.stdout
+
+    def save(self, *opts):
+        self.cmd("snapshot", self.source, "--out", self.out, *opts)
+        return json.loads(self.receipt.read_bytes())
+
+    def test_online_backup_includes_committed_wal_only(self):
+        self.db.execute("INSERT INTO ledger VALUES(2, 'uncommitted')")
+        rec = self.save()
+        self.assertEqual(rec["application_id"], 456)
+        self.assertEqual(rec["user_version"], 7)
+        self.assertEqual(rec["sha256"], hashlib.sha256(self.out.read_bytes()).hexdigest())
+        self.assertEqual(rec["bytes"], self.out.stat().st_size)
+        self.assertEqual(rec["pair"], PAIR)
+        for path in (self.out, self.receipt):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertNotIn(str(self.source), self.receipt.read_text())
+        self.assertFalse(Path(str(self.out) + "-wal").exists())
+        self.cmd("verify", self.out)
+        self.cmd("restore", self.out, "--out", self.dest, "--expect-sha256", rec["sha256"])
+        with sqlite3.connect(self.dest) as copy:
+            self.assertEqual(copy.execute("SELECT name FROM ledger").fetchall(), [("committed",)])
+            self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.assertTrue(self.db.in_transaction)
+
+    def test_restore_needs_reviewed_digest_and_unused_path(self):
+        rec = self.save()
+        self.cmd("restore", self.out, "--out", self.dest, rc=2)
+        self.cmd("restore", self.out, "--out", self.dest, "--expect-sha256", "a" * 64, rc=1)
+        self.assertFalse(self.dest.exists())
+        for suffix in ("-wal", "-shm", "-journal", ""):
+            path = Path(str(self.dest) + suffix)
+            path.write_bytes(b"preserve")
+            self.cmd("restore", self.out, "--out", self.dest, "--expect-sha256", rec["sha256"], rc=1)
+            self.assertEqual(path.read_bytes(), b"preserve")
+            path.unlink()
+
+    def test_do_not_clobber_existing_receipt_or_source(self):
+        self.receipt.write_text("saved")
+        self.cmd("snapshot", self.source, "--out", self.out, rc=1)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.receipt.read_text(), "saved")
+        self.cmd("snapshot", self.source, "--out", self.source, rc=1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ledger").fetchone()[0], 1)
+
+    def test_symlink_and_special_file_rejection(self):
+        self.out.symlink_to(self.source)
+        self.cmd("snapshot", self.source, "--out", self.out, rc=1)
+        self.assertTrue(self.out.is_symlink())
+        self.out.unlink()
+        self.out.symlink_to(self.source)
+        self.cmd("snapshot", self.out, "--out", self.dest, rc=1)
+        self.out.unlink()
+        os.mkfifo(self.out)
+        self.cmd("snapshot", self.out, "--out", self.dest, rc=1, timeout=3)
+        self.assertFalse(self.dest.exists())
+
+    def test_corruption_blocks_restore(self):
+        rec = self.save()
+        with self.out.open("r+b") as fp:
+            fp.seek(-1, 2)
+            fp.write(bytes([self.out.read_bytes()[-1] ^ 1]))
+        self.cmd("verify", self.out, rc=1)
+        self.cmd("restore", self.out, "--expect-sha256", rec["sha256"], "--out", self.dest, rc=1)
+        self.assertFalse(self.dest.exists())
+        data = json.loads(self.cmd("check", self.out, "--json", rc=1))
+        self.assertFalse(data["healthy"])
+        self.assertIn("snapshot_invalid", data["reasons"])
+
+    def test_bounded_stream_rejects_truncation_trailing_data_wrong_pair_and_duplicates(self):
+        stream = self.cmd("snapshot", self.source, "--out", "-")
+        header, body = stream.split(b"\n", 1)
+        self.assertTrue(body.startswith(b"SQLite format 3\0"))
+        for invalid in (
+            stream[:-1],
+            stream + b"x",
+            b"{",
+            b" " * 20000 + b"\n" + body,
+            b'{"schema":1,' + header[1:] + b"\n" + body,
+        ):
+            self.cmd("receive", "--out", self.out, data=invalid, rc=1)
+            self.assertFalse(self.out.exists())
+            self.assertFalse(self.receipt.exists())
+        self.cmd("receive", "--out", self.out, pair="other", data=stream, rc=1)
+        self.cmd("receive", "--out", self.out, "--max-bytes", "128", data=stream, rc=1)
+        self.cmd("receive", "--out", self.out, data=stream)
+        self.assertEqual(body, self.out.read_bytes())
+        self.cmd("receive", "--out", self.out, data=stream, rc=1)
+        self.cmd("verify", self.out, pair="other", rc=1)
+
+    def test_invalid_database_with_matching_digest_cannot_be_received(self):
+        header, body = self.cmd("snapshot", self.source, "--out", "-").split(b"\n", 1)
+        rec = json.loads(header)
+        corrupt = b"!" * len(body)
+        rec["sha256"] = hashlib.sha256(corrupt).hexdigest()
+        self.cmd("receive", "--out", self.out, data=json.dumps(rec).encode() + b"\n" + corrupt, rc=1)
+        self.assertFalse(self.out.exists())
+
+    def test_check_freshness_and_future_clock(self):
+        rec = self.save()
+        data = json.loads(self.cmd("check", self.out, "--json"))
+        self.assertTrue(data["healthy"])
+        self.assertEqual(data["nodes"], {"receipt": True, "snapshot": True})
+        self.assertEqual(data["metrics"]["snapshot_bytes"], self.out.stat().st_size)
+        prom = self.cmd("check", self.out, "--prometheus")
+        self.assertIn(b"sqliteduet_healthy 1", prom)
+        for offset, reason in ((-3600, "snapshot_stale"), (3600, "clock_skew")):
+            rec["started_at"] = int(time.time()) + offset
+            self.receipt.write_text(json.dumps(rec))
+            data = json.loads(self.cmd("check", self.out, "--json", "--max-age-seconds", "120", rc=1))
+            self.assertIn(reason, data["reasons"])
+
+    def test_a_missing_snapshot_returns_stable_health_contract(self):
+        data = json.loads(self.cmd("check", self.out, "--json", rc=1))
+        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["tool"], "sqliteduet")
+        self.assertFalse(data["healthy"])
+        self.assertFalse(data["nodes"]["receipt"])
+        self.assertNotIn(str(self.root), json.dumps(data))
+
+    def test_signed_receipts_have_no_unsigned_fallback(self):
+        key = self.root / "sign"
+        key.write_bytes(os.urandom(32))
+        key.chmod(0o600)
+        signed = self.save("--key-file", key)
+        self.assertEqual(len(signed["hmac_sha256"]), 64)
+        self.cmd("verify", self.out, rc=1)
+        self.cmd("verify", self.out, "--key-file", key)
+        self.cmd("check", self.out, "--json", "--key-file", key)
+        signed["started_at"] -= 1
+        self.receipt.write_text(json.dumps(signed))
+        self.cmd("verify", self.out, "--key-file", key, rc=1)
+        del signed["hmac_sha256"]
+        self.receipt.write_text(json.dumps(signed))
+        self.cmd("verify", self.out, "--key-file", key, rc=1)
+
+    def test_reject_weak_or_public_key(self):
+        key = self.root / "key"
+        for size, mode in [(16, 0o600), (32, 0o644)]:
+            key.write_bytes(os.urandom(size))
+            key.chmod(mode)
+            self.cmd("snapshot", self.source, "--out", self.out, "--key-file", key, rc=1)
+            self.assertFalse(self.out.exists())
+
+    def test_foreign_key_violation_stops_publication(self):
+        self.db.execute("CREATE TABLE child(pid INTEGER REFERENCES ledger(id))")
+        self.db.execute("INSERT INTO child VALUES(99)")
+        self.db.commit()
+        self.cmd("snapshot", self.source, "--out", self.out, rc=1)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.receipt.exists())
+
+    def test_missing_source_never_creates_database(self):
+        missing = self.root / "missing.db"
+        self.cmd("snapshot", missing, "--out", self.out, rc=1)
+        self.assertFalse(missing.exists())
+        self.assertFalse(self.out.exists())
+
+    def test_reading_oversized_input_is_refused(self):
+        self.cmd("snapshot", self.source, "--out", self.out, "--max-bytes", "1024", rc=1)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.receipt.exists())
+
+    def test_invalid_labels_fail_before_db_access(self):
+        self.cmd("snapshot", self.source, "--out", self.out, pair="../bad\nlabel", rc=2)
+        self.assertFalse(self.out.exists())
+
+    def test_deadline_also_covers_a_stalled_transport(self):
+        with subprocess.Popen(
+            [str(CLI), "receive", "--out", str(self.out), "--pair", PAIR, "--timeout", "1"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as p:
+            self.assertEqual(p.wait(timeout=4), 1)
+            self.assertIn(b"deadline", p.stderr.read())
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.receipt.exists())
+
+    def test_sidecar_on_archive_prevents_stale_restore(self):
+        rec = self.save()
+        Path(str(self.out) + "-wal").write_bytes(b"unexpected")
+        self.cmd("restore", self.out, "--out", self.dest, "--expect-sha256", rec["sha256"], rc=1)
+        self.assertFalse(self.dest.exists())
+
+    def test_signed_stream_requires_correct_key(self):
+        key = self.root / "key"
+        key.write_bytes(os.urandom(32))
+        key.chmod(0o600)
+        stream = self.cmd("snapshot", self.source, "--out", "-", "--key-file", key)
+        self.cmd("receive", "--out", self.out, data=stream, rc=1)
+        key.write_bytes(os.urandom(32))
+        self.cmd("receive", "--out", self.out, "--key-file", key, data=stream, rc=1)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.receipt.exists())

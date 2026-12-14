@@ -235,3 +235,119 @@ class Snapshot(unittest.TestCase):
         self.cmd("receive", "--out", self.out, "--key-file", key, data=stream, rc=1)
         self.assertFalse(self.out.exists())
         self.assertFalse(self.receipt.exists())
+
+    def signing(self):
+        key = self.root / "secret"
+        key.write_bytes(os.urandom(32))
+        key.chmod(0o600)
+        return ["--key-file", key]
+
+    def test_output_must_never_be_another_databases_sidecar_or_receipt(self):
+        saved = self.save()
+        stream = self.cmd("snapshot", self.source, "--out", "-")
+        for suffix in ("-wal", "-shm", "-journal", "-WAL", ".duet.json"):
+            out = self.root / ("other.sqlite" + suffix)
+            with self.subTest(suffix=suffix):
+                for operation, payload in (
+                    (["snapshot", self.source], b""),
+                    (["receive"], stream),
+                    (["restore", self.out, "--expect-sha256", saved["sha256"]], b""),
+                ):
+                    self.cmd(*operation, "--out", out, data=payload, rc=1)
+                    self.assertFalse(out.exists())
+                    self.assertFalse(Path(str(out) + ".duet.json").exists())
+        self.cmd(
+            "restore", self.out, "--expect-sha256", saved["sha256"], "--out", str(self.out) + "-wal", rc=1
+        )
+        self.cmd("verify", self.out)
+
+    def test_challenge_is_bound_to_the_receipt_and_cannot_be_omitted(self):
+        key = self.signing()
+        first = [*key, "--challenge", "8a" * 32]
+        second = [*key, "--challenge", "8b" * 32]
+        packet = self.cmd("snapshot", self.source, "--out", "-", *first)
+        old = self.cmd("snapshot", self.source, "--out", "-", *key)
+        header, image = packet.split(b"\n", 1)
+        record = json.loads(header)
+        self.assertEqual(record["schema"], 2)
+        self.assertEqual(record["challenge"], first[-1])
+        record["challenge"] = second[-1]
+        edited = json.dumps(record).encode() + b"\n" + image
+        for sent, opts in ((packet, second), (old, first), (packet, key), (edited, second)):
+            self.cmd("receive", "--out", self.out, *opts, data=sent, rc=1)
+            self.assertFalse(self.out.exists())
+            self.assertFalse(self.receipt.exists())
+        self.cmd("receive", "--out", self.out, *first, data=packet)
+        self.cmd("verify", self.out, *first)
+        self.cmd("verify", self.out, *key, rc=1)
+        for opts in (second, key):
+            status = json.loads(self.cmd("check", self.out, *opts, "--json", rc=1))
+            self.assertEqual(status["reasons"], ["receipt_invalid"])
+            self.assertNotIn(first[-1], json.dumps(status))
+            self.cmd(
+                "restore", self.out, "--out", self.dest, "--expect-sha256", record["sha256"], *opts, rc=1
+            )
+            self.assertFalse(self.dest.exists())
+        self.cmd("restore", self.out, "--out", self.dest, "--expect-sha256", record["sha256"], *first)
+        self.assertEqual(self.dest.read_bytes(), image)
+
+    def test_challenge_requires_a_key_and_exact_syntax(self):
+        key = self.signing()
+        for value in ("", "0" * 63, "1" * 65, "A" * 64, "x" * 64):
+            self.cmd("snapshot", self.source, "--out", self.out, *key, "--challenge", value, rc=2)
+        self.cmd("snapshot", self.source, "--out", self.out, "--challenge", "a" * 64, rc=2)
+        self.assertFalse(self.out.exists())
+
+    def test_identity_and_freshness_limits_can_stop_before_publication(self):
+        matches = ["--expect-application-id", "456", "--expect-user-version", "7"]
+        for flag in ("--expect-application-id", "--expect-user-version"):
+            self.cmd("snapshot", self.source, "--out", self.out, flag, "0", rc=1)
+            self.cmd("snapshot", self.source, "--out", self.out, flag, str(2**31), rc=2)
+            self.cmd("snapshot", self.source, "--out", self.out, flag, str(-(2**31) - 1), rc=2)
+            self.assertFalse(self.out.exists())
+        stream = self.cmd("snapshot", self.source, "--out", "-", *matches)
+        header, image = stream.split(b"\n", 1)
+        record = json.loads(header)
+        self.assertEqual(record["schema"], 1)
+        for start in (int(time.time()) - 3600, int(time.time()) + 3600):
+            stale = json.dumps(dict(record, started_at=start)).encode() + b"\n" + image
+            self.cmd("receive", "--out", self.out, "--max-age-seconds", "300", data=stale, rc=1)
+            self.assertFalse(self.out.exists())
+        for flag in ("--expect-application-id", "--expect-user-version"):
+            self.cmd("receive", "--out", self.out, flag, "0", data=stream, rc=1)
+            self.assertFalse(self.out.exists())
+        self.cmd("receive", "--out", self.out, *matches, "--max-age-seconds", "300", data=stream)
+        self.cmd("verify", self.out, *matches, "--max-age-seconds", "300")
+        self.cmd("check", self.out, *matches, "--json")
+        for flag in ("--expect-application-id", "--expect-user-version"):
+            self.cmd("verify", self.out, flag, "0", rc=1)
+            self.cmd("check", self.out, flag, "0", "--json", rc=1)
+            self.cmd(
+                "restore",
+                self.out,
+                flag,
+                "0",
+                "--out",
+                self.dest,
+                "--expect-sha256",
+                record["sha256"],
+                rc=1,
+            )
+            self.assertFalse(self.dest.exists())
+        self.receipt.write_text(json.dumps(dict(record, started_at=int(time.time()) - 3600)))
+        self.cmd("verify", self.out, "--max-age-seconds", "120", rc=1)
+        self.cmd(
+            "restore",
+            self.out,
+            *matches,
+            "--max-age-seconds",
+            "120",
+            "--out",
+            self.dest,
+            "--expect-sha256",
+            record["sha256"],
+            rc=1,
+        )
+        self.assertFalse(self.dest.exists())
+        self.cmd("restore", self.out, *matches, "--out", self.dest, "--expect-sha256", record["sha256"])
+        self.assertEqual(image, self.dest.read_bytes())

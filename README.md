@@ -1,6 +1,6 @@
 # sqliteduet
 
-[한국어](README.ko.md) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml) · [Two-VM drill](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
+[한국어](README.ko.md) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml) · [Two-VM drill](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
 
 **Keep writing to a SQLite database on A. Restore a verified snapshot to a new file on B.**
 
@@ -67,14 +67,81 @@ sqliteduet check /srv/snapshots/order-001.db --pair shop --key-file /etc/shop/re
 
 Use the key on **every** command for authenticated copies. A keyed receiver
 refuses unsigned input. The HMAC covers the canonical receipt, including the
-SHA-256 of the database. It provides no encryption, replay protection or
-evidence of a remote writer being stopped. Protect snapshots like the original
-database and compare the generation against an independent inventory.
+SHA-256 of the database. An older signed receipt is still authentic. To
+reject a replay from another transfer, request a fresh snapshot as below.
+Protect the original and backup, encrypt the transport and track generations
+in an independent inventory.
+
+## Request a fresh snapshot
+
+Use this when an old but genuine image would violate your recovery policy.
+B generates a random 32-byte challenge, stores it in a new directory and
+sends its hex value to A. A signs it alongside the snapshot's metadata.
+B checks its own challenge before receiving the body. A missing challenge,
+a changed value and a valid receipt from an earlier request all fail.
+
+Install version 0.2 or later on both hosts. The example uses Bash, SSH and
+OpenSSL. Grant the receiving account a private `/srv/snapshots` directory.
+Replace the example [application ID and user version](https://sqlite.org/pragma.html#pragma_application_id)
+with the values your application expects. Keep each request file with its
+generation. Create a new directory and challenge for every retry.
+
+```bash
+set -euo pipefail
+request=$(ssh -T standby 'set -eu
+  umask 077
+  mkdir /srv/snapshots/order-002
+  cd /srv/snapshots/order-002
+  openssl rand -hex 32 > request.hex
+  cat request.hex')
+[[ $request =~ ^[a-f0-9]{64}$ ]] || exit 1
+
+bin/sqliteduet snapshot /srv/app/orders.db --pair shop \
+  --key-file /etc/shop/receipt.key --challenge "$request" --out - |
+  ssh -T standby 'set -eu
+    cd /srv/snapshots/order-002
+    sqliteduet receive --pair shop --key-file /etc/shop/receipt.key \
+      --challenge "$(cat request.hex)" --max-age-seconds 300 \
+      --expect-application-id 993 --expect-user-version 27 --out B.db'
+```
+
+On B, validate the receipt and read the database again. For the final
+command, supply an independently reviewed digest and an unused destination.
+A five-minute budget here is an example. For a historical restore choose
+the age limit according to the approved recovery point.
+
+```bash
+cd /srv/snapshots/order-002
+policy=(--pair shop --key-file /etc/shop/receipt.key --challenge "$(cat request.hex)"
+        --expect-application-id 993 --expect-user-version 27)
+sqliteduet check B.db "${policy[@]}" --max-age-seconds 300 --json
+sqliteduet verify B.db "${policy[@]}"
+sqliteduet restore B.db "${policy[@]}" --out candidate.db \
+  --expect-sha256 "$REVIEWED_SHA256" --max-age-seconds 300
+```
+
+- `--challenge` requires a key file and exactly 64 lowercase hexadecimal
+  characters. It selects receipt schema 2. Every command on that snapshot
+  must use the same challenge. Without it, signed and unsigned schema 1
+  snapshots remain compatible with version 0.1.
+- The challenge is public. Never reuse it or take the expected value from
+  an incoming receipt. Reusing it permits replay of that generation. It
+  cannot prove that the sender chose the right live database or stopped
+  writing. Keep the shared key separate.
+- The two expectation flags compare signed 32-bit SQLite header fields.
+  They work independently, including when the expected value is zero.
+  Review application invariants separately. A matching version does not
+  establish schema compatibility by itself.
+- `check` defaults to 24 hours. `receive`, `verify` and `restore` apply the
+  age check only when requested. It uses snapshot start time, rejects a
+  clock over 60 seconds ahead and is checked again after verification.
+  Synchronize both clocks and authenticate receipts before trusting times.
 
 ## Failure behavior
 
 | Condition | Outcome |
 | --- | --- |
+| Output name ends in `-wal`, `-shm`, `-journal` or `.duet.json` | Refuse even if the file is absent. These names could become another database’s [SQLite sidecar](https://sqlite.org/tempfiles.html) or receipt |
 | Snapshot in WAL mode | Copy committed data, switch only the staged file to a single-file journal format, then check integrity and foreign keys |
 | Interrupted stream or an invalid digest | Refuse the copy. A receipt is published only after the image is durable |
 | Power loss after publishing the image | A complete image can lack a receipt. Quarantine it and take a fresh snapshot |
@@ -110,8 +177,11 @@ Restrict access to parent directories and keep enough space for a full copy.
 `make check` runs offline tests then a concurrent writer and two CLI processes.
 In the [two-guest trial](tests/two-guest.json), a signed stream traversed SSH
 between two Rocky Linux VMs on different workers. A continued writing. B
-restored 1,525 contiguous rows and the matching trigger count. A had 1,774
-rows when stopped. This difference illustrates the recovery gap. These
-counts describe one trial. Production workloads need their own loss budget.
+restored 1,524 contiguous rows and the matching trigger count. A had 2,007
+rows when stopped. B also rejected a replay with a fresh challenge,
+a missing challenge, the wrong user version, a sidecar destination,
+a truncated snapshot and an existing target. The difference in rows
+measures how far A advanced before we stopped the writer in this trial.
+Measure your own workload against a defined loss budget.
 
 [Duet Lab](https://github.com/fjvbn2003/duet-lab) · [See a partition in six other engines](https://fjvbn2003.github.io/duet-lab/) · [MIT-0](LICENSE)

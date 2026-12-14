@@ -16,7 +16,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 HEADER = 16 * 1024
 CHUNK = 1024 * 1024
 LIMIT = 64 * 1024**3
@@ -79,7 +79,21 @@ def secret(path):
 
 
 def sign(record, key):
-    return hmac.new(key, b"sqliteduet-v1\x00" + canonical(record), "sha256").hexdigest()
+    domain = b"sqliteduet-v2\x00" if "challenge" in record else b"sqliteduet-v1\x00"
+    return hmac.new(key, domain + canonical(record), "sha256").hexdigest()
+
+
+def enforce_policy(record, args):
+    for name in ("application_id", "user_version"):
+        expected = getattr(args, "expect_" + name)
+        if expected is not None and record[name] != expected:
+            raise Refused("unexpected SQLite " + name)
+    # The check command reports age and clock skew separately.
+    limit = getattr(args, "max_age_seconds", None)
+    if limit is not None and args.cmd != "check":
+        age = int(time.time()) - record["started_at"]
+        if age < -60 or age > limit:
+            raise Refused("snapshot start time falls outside the accepted window")
 
 
 def parse_receipt(raw, args, key):
@@ -89,12 +103,15 @@ def parse_receipt(raw, args, key):
         record = json.loads(raw.decode("ascii"), object_pairs_hook=unique)
     except (RecursionError, ValueError) as exc:
         raise Refused("malformed receipt") from exc
-    required = FIELDS | ({"hmac_sha256"} if key else set())
+    # The receiver chooses the authentication policy before reading a stream.
+    # A valid older receipt must not silently downgrade a challenged transfer.
+    fields = FIELDS | ({"challenge"} if args.challenge else set())
+    required = fields | ({"hmac_sha256"} if key else set())
     if not isinstance(record, dict) or set(record) != required:
         raise Refused("unexpected receipt fields or authentication mode")
     if key:
         mac = record["hmac_sha256"]
-        payload = {k: record[k] for k in FIELDS}
+        payload = {k: record[k] for k in fields}
         if (
             not isinstance(mac, str)
             or not DIGEST.fullmatch(mac)
@@ -103,7 +120,8 @@ def parse_receipt(raw, args, key):
             raise Refused("receipt authentication failed")
     if (
         record["pair"] != args.pair
-        or record["schema"] != 1
+        or record["schema"] != (2 if args.challenge else 1)
+        or record.get("challenge") != args.challenge
         or any(
             type(record[k]) is not int
             for k in ("schema", "started_at", "bytes", "user_version", "application_id")
@@ -115,6 +133,7 @@ def parse_receipt(raw, args, key):
         or any(not -(2**31) <= record[k] < 2**31 for k in ("user_version", "application_id"))
     ):
         raise Refused("receipt identity, size or format is invalid")
+    enforce_policy(record, args)
     expected = getattr(args, "expect_sha256", None)
     if expected and not hmac.compare_digest(record["sha256"], expected):
         raise Refused("reviewed digest differs from the receipt")
@@ -127,6 +146,8 @@ def check_sidecars(path):
 
 
 def unused(path, *, with_receipt=True):
+    if path.name.lower().endswith((*SIDECARS, ".duet.json")):
+        raise Refused("destination uses a reserved SQLite sidecar or receipt name")
     check_sidecars(path)
     if os.path.lexists(path) or (with_receipt and os.path.lexists(receipt(path))):
         raise Refused("destination already exists, choose a fresh name")
@@ -235,6 +256,9 @@ def snapshot(args, stage, key):
     with reader(stage) as f:
         sha = transfer(f, length)
     obj = {"schema": 1, "pair": args.pair, "started_at": start, "bytes": length, "sha256": sha, **meta}
+    enforce_policy(obj, args)
+    if args.challenge:
+        obj.update(schema=2, challenge=args.challenge)
     if key:
         obj["hmac_sha256"] = sign(obj, key)
     return obj
@@ -269,6 +293,7 @@ def perform(args):
     if args.cmd == "verify":
         obj = load_record(args, key)
         verify_payload(args.file, obj, args.deadline)
+        enforce_policy(obj, args)
         return obj
     stream = args.cmd == "snapshot" and str(args.out) == "-"
     if not stream:
@@ -296,6 +321,8 @@ def perform(args):
         else:
             obj = load_record(args, key)
             verify_payload(args.file, obj, args.deadline, stage)
+        # Slow validation can take the snapshot past the caller's age limit.
+        enforce_policy(obj, args)
         publish(stage, args.out, None if args.cmd == "restore" else obj)
         return obj
 
@@ -307,13 +334,13 @@ def health(args):
     try:
         record = load_record(args, secret(args.key_file))
         nodes["receipt"] = True
+        verify_payload(args.file, record, args.deadline)
         age = int(time.time()) - record["started_at"]
         metrics["age_seconds"] = max(0, age)
         if age < -60:
             reasons.append("clock_skew")
         if age > args.max_age_seconds:
             reasons.append("snapshot_stale")
-        verify_payload(args.file, record, args.deadline)
         nodes["snapshot"] = True
         metrics["snapshot_bytes"] = record["bytes"]
     except Expired:
@@ -361,6 +388,9 @@ def main():
             c.add_argument("file", type=Path, help="snapshot beside its .duet.json receipt")
         c.add_argument("--pair", required=True, help="pair name shared by these two hosts")
         c.add_argument("--key-file", type=Path, help="owner-only 32 to 4096 byte HMAC key")
+        c.add_argument("--challenge", help="receiver's unique 64-hex request ID, requires --key-file")
+        c.add_argument("--expect-application-id", type=int, help="required SQLite application_id")
+        c.add_argument("--expect-user-version", type=int, help="required SQLite user_version")
         c.add_argument(
             "--timeout", type=int, default=300, help="operation budget in seconds, default 300"
         )
@@ -373,10 +403,14 @@ def main():
             c.add_argument(
                 "--expect-sha256", required=name == "restore", help="independently reviewed digest"
             )
-        if name == "check":
+        if name != "snapshot":
             c.add_argument(
-                "--max-age-seconds", type=int, default=86400, help="age limit since snapshot start"
+                "--max-age-seconds",
+                type=int,
+                default=86400 if name == "check" else None,
+                help="age limit since snapshot start, default 86400 for check and unset otherwise",
             )
+        if name == "check":
             formats = c.add_mutually_exclusive_group()
             formats.add_argument("--json", action="store_true")
             formats.add_argument("--prometheus", action="store_true")
@@ -386,11 +420,16 @@ def main():
     if (
         not 1 <= args.timeout <= 86400
         or not 1 <= args.max_bytes < 2**63
-        or not 1 <= getattr(args, "max_age_seconds", 1) < 2**53
+        or (getattr(args, "max_age_seconds", None) is not None and not 1 <= args.max_age_seconds < 2**53)
     ):
         p.error("choose positive bounds and a timeout of at most one day")
     if getattr(args, "expect_sha256", None) is not None and not DIGEST.fullmatch(args.expect_sha256):
         p.error("expected SHA-256 must contain 64 lowercase hex characters")
+    if args.challenge is not None and (not args.key_file or not DIGEST.fullmatch(args.challenge)):
+        p.error("--challenge requires --key-file and exactly 64 lowercase hex characters")
+    for value in (args.expect_application_id, args.expect_user_version):
+        if value is not None and not -(2**31) <= value < 2**31:
+            p.error("application ID and user version must fit a signed 32-bit integer")
     args.deadline = time.monotonic() + args.timeout
     signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, args.timeout)

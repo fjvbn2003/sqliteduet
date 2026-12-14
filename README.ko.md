@@ -1,6 +1,6 @@
 # sqliteduet
 
-[English](README.md) · [두 VM 기록](tests/two-guest.json) · [기여 안내](CONTRIBUTING.ko.md) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 제보](SECURITY.md)
+[English](README.md) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet&lang=ko) · [두 VM 기록](tests/two-guest.json) · [기여 안내](CONTRIBUTING.ko.md) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 제보](SECURITY.md)
 
 **A에서 계속 쓰는 SQLite 데이터베이스를 B의 새 파일로 복원합니다.**
 
@@ -40,9 +40,68 @@ bin/sqliteduet snapshot /srv/app/orders.db --pair shop --key-file /etc/shop/rece
 ```
 
 키를 사용했다면 `check`, `verify`, `restore`에도 같은 `--key-file`을 지정합니다.
-검증 기록의 HMAC은 파일 digest와 메타데이터를 인증합니다. 파일 암호화와 이전
-세대의 재전송 방지는 별도로 준비하세요. 게시 중 전원이 꺼져 검증 기록 없이 남은
-파일은 격리하고 새 경로에 다시 백업하세요.
+검증 기록의 HMAC은 파일 해시와 메타데이터를 인증합니다. 전송과 저장소를
+암호화하고 세대별 기록을 따로 보관하세요. 게시 중 전원이 꺼져 검증 기록 없이
+남은 파일은 격리하고 새 경로에 다시 백업하세요.
+
+## 이번 전송에서 생성한 백업만 받기
+
+이전 백업도 원본에 서명한 키로 검증하면 통과합니다. B에서 매번 새 32바이트
+난수를 만들고 그 값을 보관한 뒤 16진수로 A에 보냅니다. A는 그 값까지 포함해
+서명합니다. B는 본문을 받기 전에 직접 보관한 요청값과 대조합니다. 값이
+빠지거나 다르면 거부하며, 이전 요청에 대한 유효한 서명도 통과할 수 없습니다.
+
+두 호스트에 0.2 이상을 설치합니다. 이 예시는 Bash, SSH, OpenSSL을 사용합니다.
+수신 계정 전용 `/srv/snapshots` 디렉터리를 미리 준비하고
+[앱 ID와 사용자 버전](https://sqlite.org/pragma.html#pragma_application_id)은 실제 기대값으로 바꾸세요.
+요청 파일은 해당 백업과 함께 보관합니다. 재시도할 때마다 새 디렉터리와 새 요청값을 사용합니다.
+
+```bash
+set -euo pipefail
+request=$(ssh -T standby 'set -eu
+  umask 077
+  mkdir /srv/snapshots/order-002
+  cd /srv/snapshots/order-002
+  openssl rand -hex 32 > request.hex
+  cat request.hex')
+[[ $request =~ ^[a-f0-9]{64}$ ]] || exit 1
+
+bin/sqliteduet snapshot /srv/app/orders.db --pair shop \
+  --key-file /etc/shop/receipt.key --challenge "$request" --out - |
+  ssh -T standby 'set -eu
+    cd /srv/snapshots/order-002
+    sqliteduet receive --pair shop --key-file /etc/shop/receipt.key \
+      --challenge "$(cat request.hex)" --max-age-seconds 300 \
+      --expect-application-id 993 --expect-user-version 27 --out B.db'
+```
+
+B에서 검증하고 새 파일에 복원합니다. 마지막 명령은 별도로 검토한 SHA-256을
+지정해야 합니다. 예시의 5분 제한은 복구 시점에 맞게 조정하세요.
+
+```bash
+cd /srv/snapshots/order-002
+policy=(--pair shop --key-file /etc/shop/receipt.key --challenge "$(cat request.hex)"
+        --expect-application-id 993 --expect-user-version 27)
+sqliteduet check B.db "${policy[@]}" --max-age-seconds 300 --json
+sqliteduet verify B.db "${policy[@]}"
+sqliteduet restore B.db "${policy[@]}" --out candidate.db \
+  --expect-sha256 "$REVIEWED_SHA256" --max-age-seconds 300
+```
+
+- `--challenge`는 `--key-file`과 64자리 소문자 16진수 값을 함께 지정합니다.
+  검증 기록 형식 2를 사용하며 이 백업을 처리하는 모든 명령에 같은 값을 넣습니다.
+  이 옵션을 쓰지 않은 형식 1은 서명 유무와 관계없이 0.1과 호환됩니다.
+- 요청값은 공개해도 되지만 재사용하면 같은 요청의 재전송을 구별할 수 없습니다.
+  받은 검증 기록에서 기대값을 가져오지 마세요. 송신자가 올바른 DB를 선택했는지,
+  쓰기를 중단했는지는 별도로 확인합니다. 공유 키는 분리해 보호하세요.
+- 앱 ID와 사용자 버전은 각각 부호 있는 32비트 정수로 검사합니다. 0도 비교합니다.
+  버전이 같아도 실제 스키마와 업무 데이터가 호환되는지는 별도로 확인합니다.
+- `check`는 시작 시점부터 기본 24시간, `receive`, `verify`, `restore`는
+  `--max-age-seconds`를 지정했을 때만 시각을 검사합니다. 60초 넘게 미래인
+  기록은 거부하며 데이터 검증 후에도 시각을 다시 확인합니다. 양쪽 시계를
+  동기화하고 서명을 확인하세요.
+- 출력 이름이 `-wal`, `-shm`, `-journal`, `.duet.json`으로 끝나면 파일이 없어도
+  다른 DB의 [보조 파일](https://sqlite.org/tempfiles.html)과 겹칠 수 있어 거부합니다.
 
 ## 운영자가 확인할 항목
 
@@ -58,7 +117,9 @@ bin/sqliteduet snapshot /srv/app/orders.db --pair shop --key-file /etc/shop/rece
   운영자가 트래픽 재개를 승인합니다.
 
 `make check`로 반복할 수 있습니다. [VM 실험](tests/two-guest.json)에서 B는
-1,525행과 트리거 집계값을 복원했고, A를 멈췄을 때는 1,774행이었습니다.
+1,524행과 트리거 집계값을 복원했고, A를 멈췄을 때는 2,007행이었습니다.
+새 요청에 대한 이전 백업 재사용, 요청값 누락, 사용자 버전 불일치, 보조 파일
+경로 지정, 잘린 백업과 기존 경로 덮어쓰기를 모두 거부했습니다.
 이 차이가 백업 이후의 복구 공백입니다. 실측 한 번으로 손실 상한을 정할 수 없습니다.
 
 [Duet Lab 데모](https://fjvbn2003.github.io/duet-lab/) · [MIT-0](LICENSE)

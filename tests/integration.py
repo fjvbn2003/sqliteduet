@@ -20,7 +20,20 @@ def run():
         key = root / "auth"
         key.write_bytes(os.urandom(32))
         key.chmod(0o600)
-        settings = ["--pair", "shop", "--key-file", str(key), "--timeout", "20"]
+        settings = [
+            "--pair",
+            "shop",
+            "--key-file",
+            str(key),
+            "--timeout",
+            "20",
+            "--challenge",
+            os.urandom(32).hex(),
+            "--expect-application-id",
+            "0",
+            "--expect-user-version",
+            "0",
+        ]
         with closing(sqlite3.connect(source)) as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;

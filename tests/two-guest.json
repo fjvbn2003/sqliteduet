@@ -1,9 +1,11 @@
 {
   "guests": 2,
-  "source_sha256": "57935984ea8e802607b0f3322f31802668fcb0c33097e452108fe658371622e1",
-  "observed_at": "2026-12-14T17:31:48+00:00",
+  "source_sha256": "e0840c73068432165a995982defdd0584aa46a6c7ce0858a9829191546f22361",
+  "observed_at": "2026-12-14T23:52:24+00:00",
   "single_writer": "a",
   "sqlite": "3.34.1",
+  "schema": 2,
+  "metadata_checked": true,
   "check": {
     "healthy": true,
     "metrics": {
@@ -18,10 +20,14 @@
     "schema": 1,
     "tool": "sqliteduet"
   },
-  "restored_prefix": 1525,
+  "restored_prefix": 1524,
   "existing_target_refused": true,
+  "sidecar_path_refused": true,
+  "wrong_version_refused": true,
+  "replayed_challenge_refused": true,
+  "missing_challenge_refused": true,
   "truncated_image_refused": true,
   "sha256_and_hmac_verified": true,
   "trigger_count_matches": true,
-  "live_rows_at_stop": 1774
+  "live_rows_at_stop": 2007
 }

@@ -1,6 +1,6 @@
 # sqliteduet
 
-[한국어](README.ko.md) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml) · [Two-VM drill](tests/two-guest.json) · [Contribute](CONTRIBUTING.md) · [Branches](BRANCHING.md) · [Security](SECURITY.md)
+[한국어](README.ko.md) · [Try locally](#find-a-missing-order) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet) · [Wiki](https://github.com/fjvbn2003/sqliteduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml)
 
 **Keep writing to a SQLite database on A. Restore a verified snapshot to a new file on B.**
 
@@ -9,21 +9,45 @@ packages. The database file is an ordinary SQLite database. A small receipt
 beside it records its digest, byte count, pair, application ID, user version
 and the start time of the backup. Use a shared secret for authenticated receipts.
 
-## Try it in a minute
+## Find a missing order
 
-From a checkout, create an isolated scratch database and take the first copy.
+On `main`, choose **Code → Download ZIP** and open the extracted `sqliteduet-main` directory. From a clone, use the root of the same branch.
+
+Use two temporary SQLite backups. The demo generates its own key, signs the receipts and removes the files on exit.
 
 ```sh
-demo=$(mktemp -d)
-python3 - "$demo/app.db" <<'PY'
+python3 -B tests/demo.py
+```
+
+Expected output
+
+```text
+Orders committed in SQLite [42, 43]
+First backup passed. Restored [42]. Missing 43.
+The new request rejected the first backup.
+Restored from the second backup [42, 43]
+```
+
+A valid backup can predate a successful order. Compare the restored rows with an independent record of accepted requests before reopening writes.
+
+[See the experiment and alternatives](https://fjvbn2003.github.io/duet-lab/cases/sqliteduet.html) · [Two-VM drill](tests/two-guest.json)
+
+## Try it in a minute
+
+For a closer look, run these blocks from a checkout in the same shell.
+Stop if any step fails. Start with order 42 in a new database.
+
+```sh
+demo=$(mktemp -d "${TMPDIR:-/tmp}/sqliteduet.XXXXXXXX")
+python3 - "${demo:?No temporary directory}/app.db" <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE orders(id PRIMARY KEY); INSERT INTO orders VALUES (42);")
 db.close()
 PY
-bin/sqliteduet snapshot "$demo/app.db" --out "$demo/B.db" --pair shop
-bin/sqliteduet check "$demo/B.db" --pair shop --max-age-seconds 300 --json
-bin/sqliteduet verify "$demo/B.db" --pair shop
+bin/sqliteduet snapshot "${demo:?}/app.db" --out "${demo:?}/B.db" --pair shop
+bin/sqliteduet check "${demo:?}/B.db" --pair shop --max-age-seconds 300 --json
+bin/sqliteduet verify "${demo:?}/B.db" --pair shop
 ```
 
 Review the `sha256` in the result. The following demonstration reads the
@@ -32,12 +56,13 @@ by the operator. A modified database and an unsigned replacement receipt can
 agree with each other.
 
 ```sh
-digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$demo/B.db.duet.json")
-bin/sqliteduet restore "$demo/B.db" --pair shop --out "$demo/recovered.db" --expect-sha256 "$digest"
-python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT * FROM orders").fetchall())' "$demo/recovered.db"
+digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "${demo:?Run the snapshot step first}/B.db.duet.json")
+bin/sqliteduet restore "${demo:?}/B.db" --pair shop --out "$demo/recovered.db" --expect-sha256 "$digest"
+python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT * FROM orders").fetchall())' "${demo:?}/recovered.db"
 ```
 
-The result should be `[(42,)]`. Use a new path for each generation. Existing
+The last query should return `[(42,)]`. Inspect the temporary `$demo` folder
+and remove it when done. Use a new path for each generation. Existing
 files, SQLite sidecars and symlink targets are refused. There is no overwrite
 flag, automated deletion, traffic routing or automatic promotion.
 
@@ -185,3 +210,7 @@ measures how far A advanced before we stopped the writer in this trial.
 Measure your own workload against a defined loss budget.
 
 [Duet Lab](https://github.com/fjvbn2003/duet-lab) · [See a partition in six other engines](https://fjvbn2003.github.io/duet-lab/) · [MIT-0](LICENSE)
+
+Use `main` for the local example. The [pre-release kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1) contains an earlier snapshot with its own instructions.
+
+[Install and roll back](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.md) · [Report a problem or share a trial](https://github.com/fjvbn2003/sqliteduet/issues/new/choose) · [Branches](BRANCHING.md) · [Security](SECURITY.md)

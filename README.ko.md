@@ -1,6 +1,6 @@
 # sqliteduet
 
-[English](README.md) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet&lang=ko) · [두 VM 기록](tests/two-guest.json) · [기여 안내](CONTRIBUTING.ko.md) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 제보](SECURITY.md)
+[English](README.md) · [로컬 실습](#누락된-주문-찾기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/sqliteduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml)
 
 **A에서 계속 쓰는 SQLite 데이터베이스를 B의 새 파일로 복원합니다.**
 
@@ -9,23 +9,59 @@ Linux와 macOS에서 Python 3.9 이상, SQLite 3.31 이상이 필요합니다.
 구조와 외래 키를 확인합니다. 결과는 일반 SQLite 파일과 그 옆의 `.duet.json`
 검증 기록입니다. 임의의 두 파일을 동기화하거나 장애 시 자동 승격하지 않습니다.
 
+## 누락된 주문 찾기
+
+이 저장소의 `main`에서 **Code → Download ZIP**을 선택하세요. 압축을 풀고 `sqliteduet-main` 폴더에서 실행합니다. 이미 복제했다면 같은 브랜치의 최상위 폴더를 사용하세요.
+
+임시 SQLite 파일로 백업 두 개를 만듭니다. 실습용 키로 검증 기록을 인증하고 끝나면 임시 파일을 정리합니다.
+
+```sh
+python3 -B tests/demo.py --lang ko
+```
+
+예상 출력
+
+```text
+SQLite에 커밋한 주문 [42, 43]
+첫 백업 검사 통과. 복원된 주문 [42]. 누락 43.
+새 요청에 첫 백업을 제시하자 거부했습니다.
+두 번째 백업에서 복원한 주문 [42, 43]
+```
+
+정상 백업에도 나중에 들어온 주문은 없을 수 있습니다. 쓰기를 재개하기 전에 복원한 행을 별도로 보관한 주문 기록과 대조하세요.
+
+[실험 결과와 다른 방식 비교](https://fjvbn2003.github.io/duet-lab/cases/ko/sqliteduet.html) · [두 VM 기록](tests/two-guest.json)
+
 ## 로컬에서 확인하기
 
-기존 테스트용 `app.db`를 준비하고 새 경로에 복사하세요.
-[예제 데이터 만들기](README.md#try-it-in-a-minute)도 참고하세요.
+단계를 직접 살펴보려면 같은 셸에서 아래 두 블록을 차례로 실행하세요.
+각 단계가 실패하면 중단하세요. 첫 블록은 주문 42를 새 데이터베이스에 기록합니다.
 
 ```sh
-bin/sqliteduet snapshot app.db --out B.db --pair shop
-bin/sqliteduet verify B.db --pair shop
-bin/sqliteduet check B.db --pair shop --max-age-seconds 300 --json
+demo=$(mktemp -d "${TMPDIR:-/tmp}/sqliteduet.XXXXXXXX")
+python3 - "${demo:?No temporary directory}/app.db" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE orders(id PRIMARY KEY); INSERT INTO orders VALUES (42);")
+db.close()
+PY
+bin/sqliteduet snapshot "${demo:?}/app.db" --out "${demo:?}/B.db" --pair shop
+bin/sqliteduet check "${demo:?}/B.db" --pair shop --max-age-seconds 300 --json
+bin/sqliteduet verify "${demo:?}/B.db" --pair shop
 ```
 
-검증한 SHA-256을 별도 기록과 대조하고 새 파일에 복원하세요.
-기존 파일이나 WAL, SHM, 저널이 남은 경로에는 복원하지 않습니다.
+`sha256`을 확인하세요. 이 실습에서만 로컬 검증 기록의 값을 그대로 읽습니다.
+실제 복구에서는 운영자가 독립적으로 보관한 해시를 사용하세요.
+데이터베이스와 서명 없는 검증 기록을 함께 바꾸면 두 파일의 해시가 일치할 수 있습니다.
 
 ```sh
-bin/sqliteduet restore B.db --pair shop --out recovered.db --expect-sha256 "$REVIEWED_SHA256"
+digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "${demo:?Run the snapshot step first}/B.db.duet.json")
+bin/sqliteduet restore "${demo:?}/B.db" --pair shop --out "$demo/recovered.db" --expect-sha256 "$digest"
+python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT * FROM orders").fetchall())' "${demo:?}/recovered.db"
 ```
+
+마지막 조회 결과는 `[(42,)]`입니다. 임시 폴더 `$demo`는 직접 확인한 뒤 정리하세요.
+새 경로에만 복원합니다. 기존 파일이나 WAL, SHM, 저널, 심볼릭 링크가 있으면 중단합니다.
 
 ## 두 호스트로 전송하기
 
@@ -123,3 +159,7 @@ sqliteduet restore B.db "${policy[@]}" --out candidate.db \
 이 차이가 백업 이후의 복구 공백입니다. 실측 한 번으로 손실 상한을 정할 수 없습니다.
 
 [Duet Lab 데모](https://fjvbn2003.github.io/duet-lab/) · [MIT-0](LICENSE)
+
+위 실습은 `main` 기준입니다. [사전 릴리스 묶음](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.1)은 별도 안내가 포함된 이전 버전입니다.
+
+[설치와 롤백](https://github.com/fjvbn2003/duet-lab/blob/main/docs/deployment.ko.md) · [문제 제보와 시험 결과 공유](https://github.com/fjvbn2003/sqliteduet/issues/new/choose) · [브랜치 전략](BRANCHING.md#한국어) · [비공개 제보](SECURITY.md)

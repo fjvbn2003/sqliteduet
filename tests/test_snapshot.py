@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -64,6 +65,50 @@ class Snapshot(unittest.TestCase):
             self.assertEqual(copy.execute("SELECT name FROM ledger").fetchall(), [("committed",)])
             self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
         self.assertTrue(self.db.in_transaction)
+
+    def test_wal_snapshot_finishes_while_another_connection_keeps_committing(self):
+        self.db.execute("CREATE TABLE filler(body BLOB)")
+        self.db.executemany("INSERT INTO filler VALUES(zeroblob(4000))", [()] * 20000)
+        self.db.commit()
+        stop, started, errors, commits = threading.Event(), threading.Event(), [], []
+
+        def write():
+            try:
+                db = sqlite3.connect(self.source, timeout=1)
+                db.execute("PRAGMA synchronous=OFF")
+                while not stop.is_set():
+                    db.execute("INSERT INTO ledger(name) VALUES('later')")
+                    db.commit()
+                    commits.append(1)
+                    started.set()
+                db.close()
+            except sqlite3.Error as exc:
+                errors.append(exc)
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        try:
+            self.assertTrue(started.wait(5))
+            before = len(commits)
+            # Each commit used to restart the copy from page one.
+            rec = self.save("--timeout", "6")
+            during = len(commits) - before
+        finally:
+            stop.set()
+            writer.join(5)
+        self.assertEqual(errors, [])
+        self.assertGreater(during, 10)
+        self.cmd("restore", self.out, "--out", self.dest, "--expect-sha256", rec["sha256"])
+        copy = sqlite3.connect(self.dest)
+        self.addCleanup(copy.close)
+        rows, last = copy.execute("SELECT count(*), max(id) FROM ledger").fetchone()
+        self.assertEqual(rows, last)
+        self.assertEqual(copy.execute("SELECT count(*) FROM filler").fetchone()[0], 20000)
+
+    def test_rollback_journal_source_is_copied(self):
+        self.assertEqual(self.db.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+        self.save()
+        self.cmd("verify", self.out)
 
     def test_restore_needs_reviewed_digest_and_unused_path(self):
         rec = self.save()

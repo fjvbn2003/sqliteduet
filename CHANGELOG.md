@@ -7,6 +7,13 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Fix `snapshot` of a WAL database that another process keeps writing to.
+  Every commit restarted the copy, so a large or busy database used the whole
+  `--timeout` and failed. The copy now holds one read transaction. Writers
+  continue, but the WAL cannot be reset until the copy ends. Databases with a
+  rollback journal keep the old behaviour, which the README now describes.
+  Replace the executable on the sending host. Receipts and streams keep their
+  format.
 - `tests/demo.py` runs a short local example with synthetic data, in English
   or Korean. The offline tests check its command and output against both READMEs.
 

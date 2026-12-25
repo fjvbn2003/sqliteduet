@@ -172,7 +172,9 @@ sqliteduet restore B.db "${policy[@]}" --out candidate.db \
 | Power loss after publishing the image | A complete image can lack a receipt. Quarantine it and take a fresh snapshot |
 | No receipt, wrong pair or clock over 60 s ahead | `check` returns degraded |
 | More than 24 hours since snapshot start | Degraded by default. Set `--max-age-seconds` to your budget |
-| Low space or continuous writes | Retry using a new path. The default operation budget is 300 s and the file limit is 64 GiB |
+| Other processes keep writing in WAL mode | The snapshot holds one read transaction and copies the state at its start. Writers continue. The WAL cannot be reset until the copy ends, so allow disk space for it to grow |
+| Other processes keep writing with a rollback journal | Each commit restarts the copy, which can use the whole `--timeout` and fail. Pause writers for the copy or use [WAL mode](https://sqlite.org/wal.html) |
+| Low space or an expired budget | Free space or raise `--timeout`, then retry using a new path. The default operation budget is 300 s and the file limit is 64 GiB |
 
 `check` returns 0 for healthy, 1 for degraded and 2 for usage errors.
 It validates **the stored snapshot**. The two component flags are

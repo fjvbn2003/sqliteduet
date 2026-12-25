@@ -226,6 +226,12 @@ def transfer(fp, length, output=None):
 def snapshot(args, stage, key):
     start = int(time.time())
     with closing(connection(args.source)) as src, closing(sqlite3.connect(stage)) as dst:
+        if src.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+            # Without a read transaction, every commit by another process restarts the
+            # copy from page one. In WAL mode this transaction does not block writers.
+            # With a rollback journal it would, so that source is still read in steps.
+            src.execute("BEGIN")
+            src.execute("SELECT count(*) FROM sqlite_master").fetchone()
         page_size = src.execute("PRAGMA page_size").fetchone()[0]
         pages = src.execute("PRAGMA page_count").fetchone()[0]
         if not pages or pages * page_size > args.max_bytes:
@@ -238,6 +244,7 @@ def snapshot(args, stage, key):
                 expire()
 
         src.backup(dst, pages=128, progress=progress, sleep=0.05)
+        src.rollback()  # let checkpoints pass this snapshot again
         # Publish one complete database even when the live writer uses WAL.
         if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
             raise Refused("snapshot still requires a journal")

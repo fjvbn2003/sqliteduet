@@ -1,16 +1,19 @@
-"""Black-box safety tests using real, private SQLite files."""
+"""Safety tests using real, private SQLite files."""
 
 import hashlib
 import json
 import os
+import runpy
 import sqlite3
 import stat
 import subprocess
 import tempfile
-import threading
 import time
 import unittest
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 CLI = Path(__file__).resolve().parents[1] / "bin" / "sqliteduet"
 PAIR = "inventory"
@@ -66,44 +69,80 @@ class Snapshot(unittest.TestCase):
             self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
         self.assertTrue(self.db.in_transaction)
 
+    def snapshot_options(self):
+        return SimpleNamespace(
+            cmd="snapshot",
+            source=self.source,
+            out=self.out,
+            pair=PAIR,
+            deadline=time.monotonic() + 6,
+            max_bytes=512 << 20,
+            expect_application_id=456,
+            expect_user_version=7,
+            key_file=None,
+            challenge=None,
+        )
+
+    def test_expired_backup_does_not_publish_a_snapshot_or_receipt(self):
+        cli = runpy.run_path(str(CLI))
+        args = self.snapshot_options()
+        args.deadline = time.monotonic() - 1
+        with self.assertRaises(cli["Expired"]):
+            cli["perform"](args)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.receipt.exists())
+        self.assertEqual(list(self.root.glob(".sqliteduet-*")), [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM ledger").fetchone(), (1,))
+
     def test_wal_snapshot_finishes_while_another_connection_keeps_committing(self):
+        # Leave more than ten full backup steps. Size the rows to the actual
+        # page size rather than racing a background thread against an 80 MB copy.
+        page = self.db.execute("PRAGMA page_size").fetchone()[0]
         self.db.execute("CREATE TABLE filler(body BLOB)")
-        self.db.executemany("INSERT INTO filler VALUES(zeroblob(4000))", [()] * 20000)
+        self.db.executemany("INSERT INTO filler VALUES(zeroblob(?))", [(page - 128,)] * 1536)
         self.db.commit()
-        stop, started, errors, commits = threading.Event(), threading.Event(), [], []
+        remaining_pages = []
+        writer = self.db
 
-        def write():
-            try:
-                db = sqlite3.connect(self.source, timeout=1)
-                db.execute("PRAGMA synchronous=OFF")
-                while not stop.is_set():
-                    db.execute("INSERT INTO ledger(name) VALUES('later')")
-                    db.commit()
-                    commits.append(1)
-                    started.set()
-                db.close()
-            except sqlite3.Error as exc:
-                errors.append(exc)
+        class Interleaved(sqlite3.Connection):
+            def backup(self, target, *, progress, **options):
+                def after_step(status, remaining, total):
+                    progress(status, remaining, total)
+                    if status != sqlite3.SQLITE_OK or remaining == 0:
+                        return
+                    # A restart repeats the first step. Fail at that point rather
+                    # than waiting for the operation budget to run out.
+                    if remaining_pages and remaining >= remaining_pages[-1]:
+                        raise AssertionError(f"backup stopped advancing with {remaining} pages left")
+                    writer.execute("INSERT INTO ledger(name) VALUES('later')")
+                    writer.commit()
+                    remaining_pages.append(remaining)
 
-        writer = threading.Thread(target=write)
-        writer.start()
-        try:
-            self.assertTrue(started.wait(5))
-            before = len(commits)
-            # Each commit used to restart the copy from page one.
-            rec = self.save("--timeout", "6")
-            during = len(commits) - before
-        finally:
-            stop.set()
-            writer.join(5)
-        self.assertEqual(errors, [])
-        self.assertGreater(during, 10)
-        self.cmd("restore", self.out, "--out", self.dest, "--expect-sha256", rec["sha256"])
+                return super().backup(target, progress=after_step, **options)
+
+        # Only the progress callback is wrapped. SQLite does the actual copying
+        # and a second connection commits after every unfinished backup step.
+        perform = runpy.run_path(str(CLI))["perform"]
+        args = self.snapshot_options()
+        with patch.object(sqlite3, "connect", partial(sqlite3.connect, factory=Interleaved)):
+            rec = perform(args)
+
+        self.assertEqual(json.loads(self.receipt.read_bytes()), rec)
+        self.assertGreater(len(remaining_pages), 10)
+        live = self.db.execute("SELECT count(*) FROM ledger WHERE name='later'").fetchone()[0]
+        self.assertEqual(live, len(remaining_pages))
+        # Reopen the published files through the production restore path.
+        # Separate tests cover CLI startup and a real two-process WAL transfer.
+        restore = self.snapshot_options()
+        restore.cmd = "restore"
+        restore.file = self.out
+        restore.out = self.dest
+        restore.expect_sha256 = rec["sha256"]
+        self.assertEqual(perform(restore), rec)
         copy = sqlite3.connect(self.dest)
         self.addCleanup(copy.close)
-        rows, last = copy.execute("SELECT count(*), max(id) FROM ledger").fetchone()
-        self.assertEqual(rows, last)
-        self.assertEqual(copy.execute("SELECT count(*) FROM filler").fetchone()[0], 20000)
+        self.assertEqual(copy.execute("SELECT id, name FROM ledger").fetchall(), [(1, "committed")])
+        self.assertEqual(copy.execute("SELECT count(*) FROM filler").fetchone()[0], 1536)
 
     def test_rollback_journal_source_is_copied(self):
         self.assertEqual(self.db.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))

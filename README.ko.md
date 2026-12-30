@@ -165,13 +165,18 @@ sqliteduet restore B.db "${policy[@]}" --out candidate.db \
   백업 이후 성공한 요청을 대조하고 새 경로에서 애플리케이션 검증을 마친 뒤
   운영자가 트래픽 재개를 승인합니다.
 
-`make check`로 반복할 수 있습니다. [VM 실험](tests/two-guest.json)에서 B는
+## 백업과 복원을 확인하는 방법
+
+[`make check`](CONTRIBUTING.ko.md)는 한 컴퓨터에서 시험용 파일로 실행합니다.
+백업 중에 새 주문을 넣어도 복원한 주문 수와 트리거 집계가 맞는지 확인합니다.
+
+[Rocky Linux VM 두 대를 쓴 시험](tests/two-guest.json)에서 B는
 1,524행과 트리거 집계값을 복원했고, A를 멈췄을 때는 2,007행이었습니다.
 새 요청에 대한 이전 백업 재사용, 요청값 누락, 사용자 버전 불일치, 보조 파일
 경로 지정, 잘린 백업과 기존 경로 덮어쓰기를 모두 거부했습니다.
 이 차이가 백업 이후의 복구 공백입니다. 실측 한 번으로 손실 상한을 정할 수 없습니다.
 
-[Ubuntu에서 다시 실행](tests/ubuntu/two-guest.json)했을 때 B가 복원한 건 1,505행이었습니다.
+[Ubuntu VM 두 대에서 측정한 결과](tests/ubuntu/two-guest.json)도 [그림으로 비교](https://fjvbn2003.github.io/duet-lab/cases/ko/sqliteduet.html#ubuntu)할 수 있습니다. B는 1,505행을 복원했습니다.
 마지막 ID와 트리거가 기록한 건수도 1,505로 일치했습니다. 전송하고 검사하는 동안에도
 A에는 새 행이 들어왔습니다. 쓰기를 멈췄을 때 A에는 1,834행이 있었습니다. 복원본에서 빠진
 329행 중 어떤 요청에 성공 응답이 나갔는지는 앱이 남긴 기록과 ID를 대조해야 알 수 있습니다.

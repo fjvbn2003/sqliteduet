@@ -28,15 +28,38 @@ checks what readers see in [English](README.md) and [Korean](README.ko.md).
 If behavior changes, run `python3 -B tests/demo.py` and `python3 -B tests/demo.py --lang ko`.
 Explain the new result in both guides. Keep real addresses and credentials out of examples.
 
-### Small live test
+### Which writes belong in the snapshot?
 
-Use a clean test account and a separate host. Integration scripts can
-create and remove containers, networks, volumes or local fixtures with
-reserved names. Keep production credentials and data off this host.
+One connection copies a WAL database. Between backup steps a second connection
+commits a row. Run the overlap check and the deadline check together.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_snapshot.py -k test_wal_snapshot -k test_expired_backup
+```
+
+- In [the overlap test](tests/test_snapshot.py), later writes must stay on the
+  source. The restored ledger must contain only row 1, the row present when
+  copying started. If the remaining page count stops decreasing, look for a
+  backup that restarts after each commit.
+- An expired backup must publish neither the snapshot nor its receipt. A
+  process killed by the test runner cannot demonstrate that the command
+  handled its own deadline.
+
+### Run the sender and receiver together
 
 ```sh
 make integration
 ```
+
+The [integration test](tests/integration.py) creates synthetic orders in a
+temporary directory. It pipes one CLI process into another while the writer
+keeps committing. It runs locally without a container or server and removes
+the test files on exit.
+
+The live and restored row counts can differ. On the restored side, the last
+order ID, row count and trigger-maintained inventory count must agree.
+When comparing with [the two-VM run](https://fjvbn2003.github.io/duet-lab/cases/sqliteduet.html#ubuntu),
+record the elapsed time and SQLite version too.
 
 ## Safety and review
 

@@ -7,6 +7,12 @@ While the version is 0.x, any release may change commands, options or output.
 
 ## [Unreleased]
 
+- Remove the private copy when `snapshot`, `receive` or `restore` gets
+  `SIGTERM` or `SIGHUP`. A job stopped by `timeout` or `systemctl stop` left a
+  hidden copy of up to the whole database beside `--out` each time. The exit
+  status is unchanged. A signal that the caller ignores, for example with
+  `nohup`, stays ignored. `SIGKILL` and power loss still leave a copy, and later
+  runs name one that is older than a day. Receipts and streams keep their format.
 - Fix `snapshot` of a WAL database that another process keeps writing to.
   Every commit restarted the copy, so a large or busy database used the whole
   `--timeout` and failed. The copy now holds one read transaction. Writers

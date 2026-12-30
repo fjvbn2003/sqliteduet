@@ -4,9 +4,11 @@ import hashlib
 import json
 import os
 import runpy
+import signal
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -93,6 +95,91 @@ class Snapshot(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
         self.assertEqual(list(self.root.glob(".sqliteduet-*")), [])
         self.assertEqual(self.db.execute("SELECT count(*) FROM ledger").fetchone(), (1,))
+
+    def stop(self, args, signum, data=None, tmp=None):
+        """Send a signal while the command holds its private copy and waits on a pipe."""
+        out = args[args.index("--out") + 1]
+        place = tmp if out == "-" else Path(out).parent
+        with subprocess.Popen(
+            [str(CLI), *map(str, args), "--pair", PAIR],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(os.environ, TMPDIR=str(tmp or self.root)),
+        ) as p:
+            if data:
+                p.stdin.write(data)
+                p.stdin.flush()
+            else:
+                p.stdout.readline()
+            limit = time.monotonic() + 8
+            while not list(place.glob(".sqliteduet-*/image")):
+                self.assertLess(time.monotonic(), limit, "no private copy appeared")
+                time.sleep(0.01)
+            p.send_signal(signum)
+            p.send_signal(signal.SIGTERM)  # a second signal must not interrupt the cleanup
+            # Nobody reads standard output here. The command must still end.
+            self.assertIn(p.wait(timeout=8), (-signum, -signal.SIGTERM))
+            errors = p.stderr.read()
+        self.assertIn(b"stopped by a signal", errors)
+        self.assertNotIn(b"Traceback", errors)
+        self.assertEqual(list(place.glob(".sqliteduet-*")), [])
+
+    def test_stop_signals_remove_the_private_copy(self):
+        self.db.execute("INSERT INTO ledger VALUES(2, zeroblob(2000000))")
+        self.db.commit()
+        stream = self.cmd("snapshot", self.source, "--out", "-")
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=signum):
+                self.stop(["receive", "--out", self.out], signum, data=stream[:-1])
+                self.assertFalse(self.out.exists() or self.receipt.exists())
+                self.stop(["snapshot", self.source, "--out", "-"], signum, tmp=tmp)
+        self.save()
+
+    def test_a_signal_ignored_by_the_caller_stays_ignored(self):
+        code = (
+            "import os, runpy, signal, sys\n"
+            "m = runpy.run_path(sys.argv[1])\n"
+            "g = m['main'].__globals__\n"
+            "g['perform'] = lambda args: [os.kill(os.getpid(), x) for x in m['STOP_SIGNALS']] and None\n"
+            "sys.argv = sys.argv[1:]\n"
+            "sys.exit(m['main']())\n"
+        )
+        call = [sys.executable, "-c", code, str(CLI), "snapshot", "x", "--pair", PAIR, "--out", str(self.out)]
+
+        def ignore():
+            for name in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(name, signal.SIG_IGN)
+
+        p = subprocess.run(call, capture_output=True, preexec_fn=ignore, timeout=8)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+
+    def test_a_stalled_stream_ends_at_the_deadline_without_a_private_copy(self):
+        stream = self.cmd("snapshot", self.source, "--out", "-")
+        call = [str(CLI), "receive", "--out", str(self.out), "--pair", PAIR, "--timeout", "2"]
+        with subprocess.Popen(call, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            p.stdin.write(stream[:-1])
+            p.stdin.flush()
+            self.assertEqual(p.wait(timeout=8), 1)
+            self.assertIn(b"operation deadline exceeded", p.stderr.read())
+        self.assertEqual(list(self.root.glob(".sqliteduet-*")), [])
+        self.assertFalse(self.out.exists())
+
+    def test_a_copy_left_by_a_killed_run_is_reported_and_kept(self):
+        old = self.root / ".sqliteduet-old"
+        old.mkdir()
+        (old / "image").write_bytes(b"partial")
+        (self.root / ".sqliteduet-running").mkdir()
+        os.utime(old, (time.time() - 90000,) * 2)
+        call = [str(CLI), "snapshot", str(self.source), "--out", str(self.out), "--pair", PAIR]
+        p = subprocess.run(call, capture_output=True, text=True, timeout=8)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("unfinished copies older than one day beside --out: 1,", p.stderr)
+        self.assertIn(".sqliteduet-old", p.stderr)
+        self.assertNotIn("running", p.stderr)
+        self.assertEqual((old / "image").read_bytes(), b"partial")
 
     def test_wal_snapshot_finishes_while_another_connection_keeps_committing(self):
         # Leave more than ten full backup steps. Size the rows to the actual

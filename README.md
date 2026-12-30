@@ -177,6 +177,8 @@ sqliteduet restore B.db "${policy[@]}" --out candidate.db \
 | Output name ends in `-wal`, `-shm`, `-journal` or `.duet.json` | Refuse even if the file is absent. These names could become another database’s [SQLite sidecar](https://sqlite.org/tempfiles.html) or receipt |
 | Snapshot in WAL mode | Copy committed data, switch only the staged file to a single-file journal format, then check integrity and foreign keys |
 | Interrupted stream or an invalid digest | Refuse the copy. A receipt is published only after the image is durable |
+| `SIGTERM` or `SIGHUP`, for example from `timeout` or `systemctl stop` | `snapshot`, `receive` and `restore` remove their private copy, then end with that signal. Check whether the output exists before retrying |
+| `SIGKILL` or power loss during a copy | A directory named `.sqliteduet-*` stays beside `--out`. It can hold a readable copy of the database. The next run with an output in that directory names one that is older than a day and deletes nothing. Inspect and remove it |
 | Power loss after publishing the image | A complete image can lack a receipt. Quarantine it and take a fresh snapshot |
 | No receipt, wrong pair or clock over 60 s ahead | `check` returns degraded |
 | More than 24 hours since snapshot start | Degraded by default. Set `--max-age-seconds` to your budget |

@@ -7,13 +7,14 @@ import hmac
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import stat
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 VERSION = "0.2.0"
@@ -23,6 +24,10 @@ LIMIT = 64 * 1024**3
 FIELDS = {"schema", "pair", "started_at", "sha256", "bytes", "application_id", "user_version"}
 DIGEST = re.compile("[a-f0-9]{64}")
 SIDECARS = ("-wal", "-shm", "-journal")
+DAY = 86400
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+STOPPED = []
+PRIVATE = []
 
 
 class Refused(Exception):
@@ -35,6 +40,77 @@ class Expired(Refused):
 
 def expire(*_):
     raise Expired("operation deadline exceeded")
+
+
+class Stopped(BaseException):
+    """SIGTERM or SIGHUP. Unwind so that the private copy is removed."""
+
+
+def stop(signum, _):
+    # Neither a second signal nor the deadline may interrupt the cleanup.
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    for name in STOP_SIGNALS:
+        # Python prints an error if a pending signal finds SIG_IGN here.
+        signal.signal(name, lambda *_: None)
+    STOPPED.append(signum)
+    raise Stopped()
+
+
+@contextmanager
+def piped(deadline):
+    """Wake up every second while a pipe can block.
+
+    One buffered read or write can start another system call before Python has
+    handled a signal. The signal would then wait until the other host sends data.
+    """
+
+    def tick(*_):
+        if time.monotonic() > deadline:
+            expire()
+
+    signal.signal(signal.SIGALRM, tick)
+    signal.setitimer(signal.ITIMER_REAL, 1, 1)
+    try:
+        yield
+    except BaseException:
+        signal.setitimer(signal.ITIMER_REAL, 0)  # do not interrupt the cleanup
+        raise
+    signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
+
+
+def remove_private():
+    # The directory is still there if a signal interrupted its first removal.
+    for path in PRIVATE:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def finish_stopped():
+    remove_private()
+    print("sqliteduet: stopped by a signal. Check whether --out exists before retrying", file=sys.stderr)
+    # Keep the usual exit status for a stopped process. This also skips the
+    # final flush of standard output, which can block when nobody reads it.
+    signal.signal(STOPPED[0], signal.SIG_DFL)
+    os.kill(os.getpid(), STOPPED[0])
+    os._exit(128 + STOPPED[0])  # the first process in a container ignores its own signal
+
+
+def report_leftovers(directory):
+    """SIGKILL and power loss leave a copy. No run lasts longer than the maximum --timeout."""
+    found = []
+    for path in directory.glob(".sqliteduet-*"):
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and time.time() - info.st_mtime > DAY:
+            found.append(path.name)
+    if found:
+        print(
+            "sqliteduet: unfinished copies older than one day beside --out: %d, for example %s. "
+            "Inspect and remove them" % (len(found), min(found)),
+            file=sys.stderr,
+        )
 
 
 def canonical(obj):
@@ -279,7 +355,7 @@ def load_record(args, key):
 def verify_payload(file, record, deadline, stage=None, stream=None):
     check_sidecars(file)
     if stream is not None:
-        with stage.open("xb") as output:
+        with stage.open("xb") as output, piped(deadline):
             sha = transfer(stream, record["bytes"], output)
     else:
         with reader(file) as source:
@@ -307,20 +383,25 @@ def perform(args):
         if str(args.out) == "-":
             raise Refused("choose a fresh local path for this operation")
         unused(args.out)
-    with tempfile.TemporaryDirectory(
-        dir=None if stream else args.out.parent, prefix=".sqliteduet-"
-    ) as work:
+        report_leftovers(args.out.parent)
+    # Deliver a signal only after the new directory is on the removal list.
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    private = tempfile.TemporaryDirectory(dir=None if stream else args.out.parent, prefix=".sqliteduet-")
+    PRIVATE.append(private.name)
+    with private as work:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
         stage = Path(work) / "image"
         if args.cmd == "snapshot":
             obj = snapshot(args, stage, key)
             if stream:
-                sys.stdout.buffer.write(canonical(obj) + b"\n")
-                with reader(stage) as src:
+                with reader(stage) as src, piped(args.deadline):
+                    sys.stdout.buffer.write(canonical(obj) + b"\n")
                     transfer(src, obj["bytes"], sys.stdout.buffer)
-                sys.stdout.buffer.flush()
+                    sys.stdout.buffer.flush()
                 return None
         elif args.cmd == "receive":
-            header = sys.stdin.buffer.readline(HEADER + 1)
+            with piped(args.deadline):
+                header = sys.stdin.buffer.readline(HEADER + 1)
             if not header.endswith(b"\n"):
                 raise Refused("missing stream header")
             obj = parse_receipt(header, args, key)
@@ -425,7 +506,7 @@ def main():
     if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", args.pair):
         p.error("use a short alphanumeric pair name, optionally including . _ -")
     if (
-        not 1 <= args.timeout <= 86400
+        not 1 <= args.timeout <= DAY
         or not 1 <= args.max_bytes < 2**63
         or (getattr(args, "max_age_seconds", None) is not None and not 1 <= args.max_age_seconds < 2**53)
     ):
@@ -440,6 +521,10 @@ def main():
     args.deadline = time.monotonic() + args.timeout
     signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, args.timeout)
+    if args.cmd in ("snapshot", "receive", "restore"):
+        for name in STOP_SIGNALS:
+            if signal.getsignal(name) != signal.SIG_IGN:  # keep nohup working
+                signal.signal(name, stop)
     try:
         if args.cmd == "check":
             return health(args)
@@ -449,15 +534,27 @@ def main():
         return 0
     except Refused as exc:
         print("sqliteduet:", exc, file=sys.stderr)
+    except Stopped:
+        pass
     except (OSError, sqlite3.Error, ValueError):
-        print(
-            "sqliteduet: unable to complete operation, check storage, credentials and database health",
-            file=sys.stderr,
-        )
+        if not STOPPED:  # SQLite reports a signal inside its progress handler as its own error
+            print(
+                "sqliteduet: unable to complete operation, check storage, credentials and database health",
+                file=sys.stderr,
+            )
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
+        remove_private()
+        if STOPPED:
+            finish_stopped()
+        for name in STOP_SIGNALS:
+            if signal.getsignal(name) is stop:  # nothing is left to remove
+                signal.signal(name, signal.SIG_DFL)
     return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Stopped:  # the signal came while main() was returning
+        finish_stopped()

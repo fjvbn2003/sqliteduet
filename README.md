@@ -219,9 +219,15 @@ a truncated snapshot and an existing target. The difference in rows
 measures how far A advanced before we stopped the writer in this trial.
 Measure your own workload against a defined loss budget.
 
+In a [second run on Ubuntu](tests/ubuntu/two-guest.json), B restored 1,505 rows.
+The largest ID and the trigger count both came to 1,505. We kept A writing
+during the transfer and checks. It had 1,834 rows when we stopped it.
+To see which writes need attention, compare the IDs of the 329 later rows
+with the application’s receipts.
+
 [Duet Lab](https://github.com/fjvbn2003/duet-lab) · [See a partition in six other engines](https://fjvbn2003.github.io/duet-lab/) · [MIT-0](LICENSE)
 
-Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) ships this client with its own instructions.
+Use `main` for the local example. The [v0.1.0-rc.2 offline kit](https://github.com/fjvbn2003/duet-lab/releases/tag/v0.1.0-rc.2) contains an earlier build of `sqliteduet`. Use the instructions inside that kit.
 
 Two-node tools in the same series: [pgduet](https://github.com/fjvbn2003/pgduet) (PostgreSQL) · [mariaduet](https://github.com/fjvbn2003/mariaduet) (MariaDB) · [valkeyduet](https://github.com/fjvbn2003/valkeyduet) (Valkey) · [clickduet](https://github.com/fjvbn2003/clickduet) (ClickHouse) · [etcdduet](https://github.com/fjvbn2003/etcdduet) (etcd) · [weedduet](https://github.com/fjvbn2003/weedduet) (SeaweedFS) · [couchduet](https://github.com/fjvbn2003/couchduet) (CouchDB) · [natsduet](https://github.com/fjvbn2003/natsduet) (NATS JetStream) · [s3duet](https://github.com/fjvbn2003/s3duet) (S3) · [ociduet](https://github.com/fjvbn2003/ociduet) (OCI images) · [gitduet](https://github.com/fjvbn2003/gitduet) (Git). [Duet Lab](https://github.com/fjvbn2003/duet-lab) compares them and ships the offline kit.
 

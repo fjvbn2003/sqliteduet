@@ -1,0 +1,37 @@
+{
+  "guests": 2,
+  "source_sha256": "3ca61cd8d65fb3ae589310d8717ed7b7fb73a57a8b5ac8d02deeffcd460a4509",
+  "observed_at": "2026-12-30T11:14:39+00:00",
+  "single_writer": "a",
+  "sqlite": "3.45.1",
+  "schema": 2,
+  "metadata_checked": true,
+  "check": {
+    "healthy": true,
+    "metrics": {
+      "age_seconds": 8,
+      "snapshot_bytes": 6926336
+    },
+    "nodes": {
+      "receipt": true,
+      "snapshot": true
+    },
+    "reasons": [],
+    "schema": 1,
+    "tool": "sqliteduet"
+  },
+  "restored_prefix": 1505,
+  "existing_target_refused": true,
+  "sidecar_path_refused": true,
+  "wrong_version_refused": true,
+  "replayed_challenge_refused": true,
+  "missing_challenge_refused": true,
+  "truncated_image_refused": true,
+  "sha256_and_hmac_verified": true,
+  "trigger_count_matches": true,
+  "live_rows_at_stop": 1834,
+  "transport": "SSH",
+  "os": "Ubuntu 24.04.5 LTS",
+  "architecture": "amd64",
+  "source_commit": "5e838d171a930ce004599ad97f9f28eeaad10cf9"
+}

@@ -1,6 +1,6 @@
 # sqliteduet
 
-[English](README.md) · [로컬 실습](#누락된-주문-찾기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/sqliteduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml)
+[English](README.md) · [그림으로 보기](#첫-복원에-빠진-주문-43번) · [로컬 실습](#누락된-주문-찾기) · [실패·복구 데모](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet&lang=ko) · [Wiki](https://github.com/fjvbn2003/sqliteduet/wiki) · [기여 안내](CONTRIBUTING.ko.md) · [보안 제보](SECURITY.md) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml)
 
 **A에서 계속 쓰는 SQLite 데이터베이스를 B의 새 파일로 복원합니다.**
 
@@ -31,6 +31,14 @@ SQLite에 커밋한 주문 [42, 43]
 정상 백업에도 나중에 들어온 주문은 없을 수 있습니다. 쓰기를 재개하기 전에 복원한 행을 별도로 보관한 주문 기록과 대조하세요.
 
 [실험 결과와 다른 방식 비교](https://fjvbn2003.github.io/duet-lab/cases/ko/sqliteduet.html) · [두 VM 기록](tests/two-guest.json)
+
+### 첫 복원에 빠진 주문 43번
+
+[![파일 무결성 검사는 통과합니다. A에는 주문 42번과 43번이 있고 첫 복원 파일에는 42번만 있습니다.](docs/recovery.ko.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=sqliteduet&lang=ko&step=1)
+
+A와 B는 한 컴퓨터에 둔 파일 두 개입니다. 첫 파일을 검사하면 `ok`가 나오지만 `SELECT id FROM orders ORDER BY id`를 실행하면 42번만 나옵니다. 새 요청으로 받은 백업을 다른 경로에 복원하자 43번도 확인됐습니다.
+
+[직접 조작하기](https://fjvbn2003.github.io/duet-lab/flow.html?tool=sqliteduet&lang=ko&step=1) · [짧은 GIF 보기](https://fjvbn2003.github.io/duet-lab/animations/sqliteduet.ko.gif) · [복구 전 확인 순서](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions-KO)
 
 ## 로컬에서 확인하기
 

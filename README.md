@@ -1,6 +1,6 @@
 # sqliteduet
 
-[한국어](README.ko.md) · [Try locally](#find-a-missing-order) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet) · [Wiki](https://github.com/fjvbn2003/sqliteduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml)
+[한국어](README.ko.md) · [Illustrated drill](#order-43-arrived-after-the-snapshot) · [Try locally](#find-a-missing-order) · [Interactive drill](https://fjvbn2003.github.io/duet-lab/tools.html?tool=sqliteduet) · [Wiki](https://github.com/fjvbn2003/sqliteduet/wiki) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [CI](https://github.com/fjvbn2003/sqliteduet/actions/workflows/ci.yml)
 
 **Keep writing to a SQLite database on A. Restore a verified snapshot to a new file on B.**
 
@@ -31,6 +31,14 @@ Restored from the second backup [42, 43]
 A valid backup can predate a successful order. Compare the restored rows with an independent record of accepted requests before reopening writes.
 
 [See the experiment and alternatives](https://fjvbn2003.github.io/duet-lab/cases/sqliteduet.html) · [Two-VM drill](tests/two-guest.json)
+
+### Order 43 arrived after the snapshot
+
+[![The file passes integrity_check. A contains orders 42 and 43, but only 42 is readable from the first restore.](docs/recovery.svg)](https://fjvbn2003.github.io/duet-lab/flow.html?tool=sqliteduet&lang=en&step=1)
+
+A and B are files on the same machine. The first restore passes its integrity check, but `SELECT id FROM orders ORDER BY id` returns only 42. We requested a fresh snapshot and restored it to a separate path. This time 43 was present too.
+
+[Interactive walkthrough](https://fjvbn2003.github.io/duet-lab/flow.html?tool=sqliteduet&lang=en&step=1) · [Watch the GIF](https://fjvbn2003.github.io/duet-lab/animations/sqliteduet.gif) · [Recovery checklist](https://github.com/fjvbn2003/duet-lab/wiki/Recovery-decisions)
 
 ## Try it in a minute
 

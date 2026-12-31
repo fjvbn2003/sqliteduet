@@ -193,6 +193,26 @@ how many later writes exist. Each check reads the entire image. Allow
 enough I/O budget and configure a separate alert for a stopped check.
 Adjust `--timeout` and `--max-bytes` explicitly for large databases.
 
+## The backup stopped, but I can see the file
+
+`snapshot` and `receive` publish the database before the receipt. We stopped the process
+between those writes. Both orders, 42 and 43, were readable. `PRAGMA integrity_check(1)`
+returned `ok`, but `check` reported `receipt_invalid`.
+
+![Restore was refused before publication and with only the database. Both orders could be restored after the receipt was saved.](docs/interrupted.svg)
+
+In the [test that stops after each directory sync](tests/test_snapshot.py), the process
+also exited on `SIGTERM` after both files appeared. This time `verify` passed.
+
+- **Database only.** Preserve the file. Never make a receipt for it or borrow one from
+  another backup. Check the source and take a fresh snapshot at a new path.
+- **Both files.** Verify them with the key and challenge used for this request. Check
+  the independently approved digest. Restore to a fresh path and compare the orders
+  with the application's acknowledgements.
+
+This sequence applies to backups saved as files. `restore` does not create a new
+receipt beside the recovered database.
+
 ## Operator recovery
 
 1. Stop writes and verify independent isolation of A. Preserve both copies.

@@ -66,6 +66,7 @@ class Snapshot(unittest.TestCase):
         self.assertFalse(Path(str(self.out) + "-wal").exists())
         self.cmd("verify", self.out)
         self.cmd("restore", self.out, "--out", self.dest, "--expect-sha256", rec["sha256"])
+        self.assertFalse(Path(str(self.dest) + ".duet.json").exists())
         with sqlite3.connect(self.dest) as copy:
             self.assertEqual(copy.execute("SELECT name FROM ledger").fetchall(), [("committed",)])
             self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
@@ -137,6 +138,47 @@ class Snapshot(unittest.TestCase):
                 self.assertFalse(self.out.exists() or self.receipt.exists())
                 self.stop(["snapshot", self.source, "--out", "-"], signum, tmp=tmp)
         self.save()
+
+    def test_stop_before_and_after_the_receipt_becomes_visible(self):
+        # Stop a real child after each directory sync. No race with the test clock.
+        script = """
+import os, runpy, signal, sys
+number = int(sys.argv.pop(1))
+sys.argv = sys.argv[1:]
+cli = runpy.run_path(sys.argv[0])
+def synced(directory):
+    global number
+    cli["syncdir"](directory)
+    number -= 1
+    if number == 0:
+        os.kill(os.getpid(), signal.SIGTERM)
+cli["main"].__globals__["syncdir"] = synced
+sys.exit(cli["main"]())
+"""
+        self.db.executescript("CREATE TABLE orders(id INTEGER PRIMARY KEY); INSERT INTO orders VALUES(42),(43);")
+        for number in (1, 2):
+            with self.subTest(sync=number):
+                path = self.root / ("copy%d.db" % number)
+                record = Path(str(path) + ".duet.json")
+                args = [str(CLI), "snapshot", str(self.source), "--out", str(path), "--pair", PAIR]
+                p = subprocess.run(
+                    [sys.executable, "-c", script, str(number), *args], capture_output=True, timeout=8
+                )
+                self.assertEqual(p.returncode, -signal.SIGTERM, p.stderr)
+                self.assertIn(b"stopped by a signal", p.stderr)
+                self.assertEqual(list(self.root.glob(".sqliteduet-*")), [])
+                self.assertTrue(path.is_file())
+                self.assertEqual(record.is_file(), number == 2)
+                db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
+                try:
+                    self.assertEqual(db.execute("PRAGMA integrity_check(1)").fetchone(), ("ok",))
+                    self.assertEqual(db.execute("SELECT id FROM orders ORDER BY id").fetchall(), [(42,), (43,)])
+                finally:
+                    db.close()
+                rc = int(number == 1)
+                result = json.loads(self.cmd("check", path, "--json", rc=rc))
+                self.assertEqual(result["reasons"], ["receipt_invalid"] if rc else [])
+                self.cmd("verify", path, rc=rc)
 
     def test_a_signal_ignored_by_the_caller_stays_ignored(self):
         code = (

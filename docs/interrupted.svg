@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="heading detail" lang="en" viewBox="0 0 930 368">
+<title id="heading">When did the backup stop?</title>
+<desc id="detail">Restore refused the file without its receipt. Only the third run restored orders 42 and 43.</desc>
+<rect width="930" height="368" fill="#FBFAF4"/>
+<path stroke="#172F45" stroke-width="3" d="M0 1.5h930"/>
+<g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans CJK KR', 'Malgun Gothic', sans-serif" fill="#172F45">
+<text x="24" y="42" text-anchor="start" font-size="25" font-weight="730" fill="#172F45">When did the backup stop?</text>
+<text x="905" y="41" text-anchor="end" font-size="17" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="550" fill="#425A65">SIGTERM   /   SIGHUP</text>
+<path d="M25 77H904m-9-7 9 7-9 7" fill="none" stroke="#425A65" stroke-width="2"/>
+<path d="M310 111V342M620 111V342" stroke="#B1BEC1" stroke-width="1"/>
+<g id="stop-1" transform="translate(155 0)">
+<circle cx="0" cy="77" r="19" fill="#172F45" />
+<text x="0" y="83" text-anchor="middle" font-size="17" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="700" fill="#fff">01</text>
+<text x="0" y="126" text-anchor="middle" font-size="21" font-weight="600" fill="#172F45">Before either file</text>
+<g transform="translate(-98 147)" stroke-linecap="round" stroke-linejoin="round">
+<rect width="88" height="74" rx="3" stroke="#425A65" stroke-width="1.5" fill="none" stroke-dasharray="5 5"/>
+<text x="44" y="44" text-anchor="middle" font-size="19" font-weight="600" fill="#425A65">—</text>
+</g>
+<text x="-55" y="251" text-anchor="middle" font-size="16" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="600" fill="#425A65">B.db</text>
+<g transform="translate(24 145)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M0 0h72v76l-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5z" fill="none" stroke="#425A65" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="36" y="45" text-anchor="middle" font-size="19" font-weight="600" fill="#425A65">—</text>
+</g>
+<text x="66" y="251" text-anchor="middle" font-size="15" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="600" fill="#425A65">B.db.duet.json</text>
+<path d="M-124 270h248" stroke="#BCC7C9"/>
+<text x="0" y="303" text-anchor="middle" font-size="18" font-weight="700" fill="#95371E">No file to restore</text>
+<text x="0" y="333" text-anchor="middle" font-size="16" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="550" fill="#425A65">restore  ·  exit 1</text>
+</g>
+<g id="stop-2" transform="translate(465 0)">
+<circle cx="0" cy="77" r="19" fill="#172F45" />
+<text x="0" y="83" text-anchor="middle" font-size="17" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="700" fill="#fff">02</text>
+<text x="0" y="126" text-anchor="middle" font-size="21" font-weight="600" fill="#172F45">Database only</text>
+<g transform="translate(-98 147)" stroke-linecap="round" stroke-linejoin="round">
+<rect x="-3" y="4" width="88" height="74" rx="3" fill="#DAE4E8" stroke="#425A65"/>
+<rect width="88" height="74" rx="3" fill="#FFF" stroke="#172F45" stroke-width="2.2"/>
+<path fill="#172F45" d="M1 1h86v21H1z"/>
+<text x="44" y="16" text-anchor="middle" font-size="15" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="600" fill="#fff">orders</text>
+<path d="M1 48h86" stroke="#98A9B8"/>
+<text x="29" y="42" text-anchor="middle" font-size="19" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="700" fill="#172F45">42</text>
+<path d="M52 36h22" stroke="#425A65" stroke-width="2.5"/>
+<text x="29" y="67" text-anchor="middle" font-size="19" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="700" fill="#172F45">43</text>
+<path d="M52 61h22" stroke="#425A65" stroke-width="2.5"/>
+</g>
+<text x="-55" y="251" text-anchor="middle" font-size="16" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="600" fill="#172F45">B.db</text>
+<g transform="translate(24 145)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M0 0h72v76l-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5z" fill="none" stroke="#425A65" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="36" y="45" text-anchor="middle" font-size="19" font-weight="600" fill="#425A65">—</text>
+</g>
+<text x="66" y="251" text-anchor="middle" font-size="15" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="600" fill="#425A65">B.db.duet.json</text>
+<path d="M-124 270h248" stroke="#BCC7C9"/>
+<text x="0" y="303" text-anchor="middle" font-size="18" font-weight="700" fill="#95371E">Orders visible, restore refused</text>
+<text x="0" y="333" text-anchor="middle" font-size="16" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="550" fill="#425A65">restore  ·  exit 1</text>
+</g>
+<g id="stop-3" transform="translate(775 0)">
+<circle cx="0" cy="77" r="19" fill="#172F45" />
+<text x="0" y="83" text-anchor="middle" font-size="17" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="700" fill="#fff">03</text>
+<text x="0" y="126" text-anchor="middle" font-size="21" font-weight="600" fill="#172F45">Database and receipt</text>
+<g transform="translate(-98 147)" stroke-linecap="round" stroke-linejoin="round">
+<rect x="-3" y="4" width="88" height="74" rx="3" fill="#DAE4E8" stroke="#425A65"/>
+<rect width="88" height="74" rx="3" fill="#FFF" stroke="#172F45" stroke-width="2.2"/>
+<path fill="#172F45" d="M1 1h86v21H1z"/>
+<text x="44" y="16" text-anchor="middle" font-size="15" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="600" fill="#fff">orders</text>
+<path d="M1 48h86" stroke="#98A9B8"/>
+<text x="29" y="42" text-anchor="middle" font-size="19" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="700" fill="#172F45">42</text>
+<path d="M52 36h22" stroke="#425A65" stroke-width="2.5"/>
+<text x="29" y="67" text-anchor="middle" font-size="19" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="700" fill="#172F45">43</text>
+<path d="M52 61h22" stroke="#425A65" stroke-width="2.5"/>
+</g>
+<text x="-55" y="251" text-anchor="middle" font-size="16" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="600" fill="#172F45">B.db</text>
+<g transform="translate(24 145)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M0 0h72v76l-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5z" fill="#E1F1E9" stroke="#006650" stroke-width="2.1"/>
+<path d="M14 13h42m-42 10h24" stroke="#006650" stroke-width="2.8"/>
+<path d="M18 45l12 10 23-23" fill="none" stroke="#006650" stroke-width="5"/>
+</g>
+<text x="66" y="251" text-anchor="middle" font-size="15" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="600" fill="#006650">B.db.duet.json</text>
+<path d="M-124 270h248" stroke="#BCC7C9"/>
+<text x="0" y="303" text-anchor="middle" font-size="18" font-weight="700" fill="#006650">Restored 42 and 43</text>
+<text x="0" y="333" text-anchor="middle" font-size="16" font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-weight="550" fill="#425A65">restore  ·  exit 0</text>
+</g>
+</g>
+</svg>
